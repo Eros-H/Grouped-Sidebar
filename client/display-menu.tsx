@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Image, Modal as RNModal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
-import { compareGroups } from "../shared/grouping";
+import { compareGroups, compareProjectsByOrder } from "../shared/grouping";
 import type {
   ChecksDisplay,
   SidebarConfig,
@@ -16,6 +16,7 @@ import type {
   StatusFilter,
   TitleSource,
 } from "../shared/settings";
+import { PASEO_FONT_SIZE, PASEO_UI_FONT_FAMILY } from "./paseo-tokens";
 
 type MenuPageId = "root" | "sort" | "title" | "show" | "checks" | "projects" | "status";
 
@@ -265,10 +266,14 @@ export function DisplayPreferencesPopover({
       .map((group) => ({
         group,
         items: (byGroup.get(group) ?? []).sort((a, b) =>
-          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+          compareProjectsByOrder(
+            { id: a.id, shortName: a.name },
+            { id: b.id, shortName: b.name },
+            config.projectOrder[group],
+          ),
         ),
       }));
-  }, [projects, config.groupOrder]);
+  }, [projects, config.groupOrder, config.projectOrder]);
 
   if (!open) return null;
 
@@ -689,7 +694,8 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   pageTitle: {
-    fontSize: 12.5,
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 13,
     fontWeight: "600",
   },
   menuRow: {
@@ -705,8 +711,9 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   companyFilterTitle: {
-    fontSize: 12,
-    fontWeight: "700",
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 13,
+    fontWeight: "600",
     flexShrink: 1,
   },
   projectFilterRow: {
@@ -727,16 +734,19 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   rowLabel: {
-    fontSize: 12.5,
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 13,
     fontWeight: "400",
     flexShrink: 1,
   },
   rowValue: {
-    fontSize: 12,
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.sm,
     maxWidth: 96,
   },
   countHint: {
-    fontSize: 10.5,
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 11,
     fontVariant: ["tabular-nums"],
   },
   checkbox: {

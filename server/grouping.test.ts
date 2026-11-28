@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   compareGroups,
+  compareProjectsByOrder,
   inferGroupFromPath,
+  reorderKeys,
   resolveProjectGroup,
   splitPrefixedName,
   stripMatchingPrefix,
@@ -66,6 +68,26 @@ test("compareGroups puts preferred groups first and sorts remaining alphabetical
   const groups = ["Zebra", "Bioflore", "Personal", "Alpha", "Marcelo"];
   const sorted = [...groups].sort((a, b) => compareGroups(a, b, ["Personal", "Bioflore", "Marcelo"]));
   assert.deepEqual(sorted, ["Personal", "Bioflore", "Marcelo", "Alpha", "Zebra"]);
+});
+
+test("compareProjectsByOrder honors custom project order and falls back alphabetically", () => {
+  const items = [
+    { id: "p_a", shortName: "Alpha" },
+    { id: "p_b", shortName: "Beta" },
+    { id: "p_c", shortName: "Charlie" },
+    { id: "p_d", shortName: "Delta" },
+  ];
+  const sorted = [...items].sort((a, b) => compareProjectsByOrder(a, b, ["p_c", "p_a"]));
+  assert.deepEqual(
+    sorted.map((p) => p.id),
+    ["p_c", "p_a", "p_b", "p_d"],
+  );
+});
+
+test("reorderKeys moves items cleanly before or after target", () => {
+  assert.deepEqual(reorderKeys(["a", "b", "c", "d"], "d", "b", "before"), ["a", "d", "b", "c"]);
+  assert.deepEqual(reorderKeys(["a", "b", "c", "d"], "a", "c", "after"), ["b", "c", "a", "d"]);
+  assert.deepEqual(reorderKeys(["a", "b"], "x", "b", "before"), ["a", "x", "b"]);
 });
 
 test("detectImageMime identifies PNG and SVG payloads", () => {

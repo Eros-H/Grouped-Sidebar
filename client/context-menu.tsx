@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode, type RefObject } from "react";
 import { Modal as RNModal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { PASEO_FONT_SIZE, PASEO_UI_FONT_FAMILY } from "./paseo-tokens";
 
 export interface ContextMenuItem {
   readonly id: string;
@@ -32,12 +33,14 @@ interface WebContextEvent {
  * of the browser's default Copy/Paste/Select All menu.
  */
 export function ContextMenuArea({
+  containerRef,
   onContextMenu,
   onPointerEnter,
   onPointerLeave,
   style,
   children,
 }: {
+  containerRef?: RefObject<View | null>;
   onContextMenu?: (x: number, y: number) => void;
   onPointerEnter?: () => void;
   onPointerLeave?: () => void;
@@ -57,6 +60,7 @@ export function ContextMenuArea({
 
   return (
     <View
+      ref={containerRef}
       style={style}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
@@ -274,8 +278,9 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   popoverTitle: {
-    fontSize: 11,
-    fontWeight: "600",
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.sm,
+    fontWeight: "500",
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
@@ -288,7 +293,8 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   menuRowText: {
-    fontSize: 12.5,
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 13,
     fontWeight: "400",
     flexShrink: 1,
   },

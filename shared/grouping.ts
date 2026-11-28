@@ -154,3 +154,36 @@ export function compareGroups(a: string, b: string, preferredOrder: readonly str
   if (idxB !== -1) return 1;
   return a.localeCompare(b, undefined, { sensitivity: "base" });
 }
+
+export function compareProjectsByOrder(
+  a: { id: string; shortName: string },
+  b: { id: string; shortName: string },
+  orderedIds: readonly string[] | undefined,
+): number {
+  if (orderedIds && orderedIds.length > 0) {
+    const idxA = orderedIds.indexOf(a.id);
+    const idxB = orderedIds.indexOf(b.id);
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+  }
+  return a.shortName.localeCompare(b.shortName, undefined, { sensitivity: "base" });
+}
+
+export function reorderKeys(
+  currentKeys: readonly string[],
+  movedKey: string,
+  targetKey: string,
+  position: "before" | "after",
+): string[] {
+  if (movedKey === targetKey) return [...currentKeys];
+  const withoutMoved = currentKeys.filter((k) => k !== movedKey);
+  const targetIdx = withoutMoved.indexOf(targetKey);
+  if (targetIdx === -1) {
+    return [...withoutMoved, movedKey];
+  }
+  const insertAt = position === "after" ? targetIdx + 1 : targetIdx;
+  const next = [...withoutMoved];
+  next.splice(insertAt, 0, movedKey);
+  return next;
+}

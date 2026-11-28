@@ -10,6 +10,7 @@ import {
 import { Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { PASEO_FONT_SIZE, PASEO_RADIUS, PASEO_UI_FONT_FAMILY } from "./paseo-tokens";
 
 interface TooltipPayload {
   label: string;
@@ -263,8 +264,8 @@ const styles = StyleSheet.create({
   pill: {
     zIndex: 9999,
     paddingVertical: 4,
-    paddingHorizontal: 9,
-    borderRadius: 10,
+    paddingHorizontal: 10,
+    borderRadius: PASEO_RADIUS.xl,
     borderWidth: 1,
     shadowColor: "#000000",
     shadowOpacity: 0.38,
@@ -273,7 +274,8 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
   pillText: {
-    fontSize: 12,
-    fontWeight: "500",
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.sm,
+    fontWeight: "400",
   },
 });
