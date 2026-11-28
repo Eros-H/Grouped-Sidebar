@@ -13,16 +13,26 @@ import {
   type ProjectRef,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { readProjectIconsRpc } from "../shared/contracts";
 import { compareGroups, resolveProjectGroup } from "../shared/grouping";
 import {
+  DEFAULT_DEVICE_STATE,
   DEFAULT_SIDEBAR_CONFIG,
   sidebarConfigSettings,
   sidebarDeviceSettings,
   type SidebarConfig,
+  type SidebarDeviceState,
+  type SortBy,
+  type StatusFilter,
 } from "../shared/settings";
 import { formatCompactTime } from "../shared/time";
+import {
+  ContextMenuArea,
+  ContextMenuHost,
+  type ContextMenuItem,
+  type ContextMenuState,
+} from "./context-menu";
 
 const AVATAR_COLORS = [
   "#6366f1",
@@ -51,6 +61,21 @@ const INDICATOR_PRIORITY: Record<WorkspaceIndicator, number> = {
   done: 0,
 };
 
+const STATUS_FILTER_OPTIONS: ReadonlyArray<{ id: StatusFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "active", label: "Active" },
+  { id: "needs_input", label: "Needs input" },
+  { id: "running", label: "Running" },
+  { id: "failed", label: "Failed" },
+  { id: "pinned", label: "Pinned" },
+];
+
+const SORT_OPTIONS: ReadonlyArray<{ id: SortBy; label: string }> = [
+  { id: "recent", label: "Recent" },
+  { id: "name", label: "Name" },
+  { id: "created", label: "Created" },
+];
+
 function indicatorColor(
   indicator: WorkspaceIndicator,
   colors: PluginSidebarViewProps["theme"]["colors"],
@@ -66,6 +91,27 @@ function indicatorColor(
       return colors.statusWarning;
     default:
       return colors.foregroundMuted;
+  }
+}
+
+function matchesStatusFilter(
+  filter: StatusFilter,
+  indicator: WorkspaceIndicator,
+  pinned: boolean,
+): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "active":
+      return indicator !== "done";
+    case "needs_input":
+      return indicator === "needs_input" || indicator === "attention";
+    case "running":
+      return indicator === "running";
+    case "failed":
+      return indicator === "failed";
+    case "pinned":
+      return pinned;
   }
 }
 
@@ -87,19 +133,43 @@ function ProjectAvatar({
   );
 }
 
+interface RenameTarget {
+  workspaceRef: WorkspaceRef;
+  currentTitle: string;
+  fallbackName: string;
+}
+
+interface ArchiveTarget {
+  workspaceRef: WorkspaceRef;
+  label: string;
+}
+
+interface MoveGroupTarget {
+  projectId: string;
+  projectName: string;
+  currentGroup: string;
+}
+
 function WorkspaceRow({
   workspaceRef,
   active,
   navigation,
   theme,
+  onOpenMenu,
+  onRequestRename,
+  onRequestArchive,
 }: {
   workspaceRef: WorkspaceRef;
   active: boolean;
   navigation: PluginSidebarViewProps["navigation"];
   theme: PluginSidebarViewProps["theme"];
+  onOpenMenu: (menu: ContextMenuState) => void;
+  onRequestRename: (target: RenameTarget) => void;
+  onRequestArchive: (target: ArchiveTarget) => void;
 }) {
   const ws = useWorkspace(workspaceRef);
   const paseo = usePaseo();
+  const toast = useToast();
   if (!ws || ws.background) return null;
 
   const colors = theme.colors;
@@ -109,121 +179,301 @@ function WorkspaceRow({
   const isActiveState = ws.indicator !== "done";
   const hasDiff = ws.diffStat && (ws.diffStat.additions > 0 || ws.diffStat.deletions > 0);
 
+  const buildMenuItems = (): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [
+      {
+        id: "open",
+        label: "Open workspace",
+        icon: "FolderOpen",
+        onPress: () => navigation.openWorkspace(workspaceRef),
+      },
+      {
+        id: "pin",
+        label: ws.pinnedAt ? "Unpin" : "Pin to top",
+        icon: ws.pinnedAt ? "PinOff" : "Pin",
+        onPress: () => {
+          void paseo.workspaces
+            .ref(workspaceRef)
+            .setPinned(!ws.pinnedAt)
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
+        },
+      },
+      {
+        id: "rename",
+        label: "Rename…",
+        icon: "Pencil",
+        onPress: () =>
+          onRequestRename({
+            workspaceRef,
+            currentTitle: ws.title ?? "",
+            fallbackName: ws.branch ?? ws.name,
+          }),
+      },
+    ];
+
+    if (ws.branch) {
+      items.push({
+        id: "copy-branch",
+        label: "Copy branch name",
+        icon: "GitBranch",
+        separatorBefore: true,
+        onPress: () => {
+          void copyText(ws.branch!)
+            .then(() => toast.show(`Copied ${ws.branch}`, { variant: "info" }))
+            .catch(() => toast.error("Could not copy branch"));
+        },
+      });
+    }
+
+    if (ws.directory) {
+      items.push({
+        id: "copy-path",
+        label: "Copy path",
+        icon: "Copy",
+        separatorBefore: !ws.branch,
+        onPress: () => {
+          void copyText(ws.directory)
+            .then(() => toast.show("Copied workspace path", { variant: "info" }))
+            .catch(() => toast.error("Could not copy path"));
+        },
+      });
+    }
+
+    items.push({
+      id: "archive",
+      label: "Archive workspace…",
+      icon: "Archive",
+      danger: true,
+      separatorBefore: true,
+      onPress: () => onRequestArchive({ workspaceRef, label }),
+    });
+
+    return items;
+  };
+
+  const openContextAt = (x: number, y: number) => {
+    onOpenMenu({ title: label, x, y, items: buildMenuItems() });
+  };
+
   return (
-    <Pressable
-      onPress={() => navigation.openWorkspace(workspaceRef)}
-      style={({ pressed }) => [
-        styles.workspaceRow,
-        active && { backgroundColor: colors.surface2 },
-        pressed && { opacity: 0.75 },
-      ]}
-    >
-      <View style={styles.workspaceMain}>
-        <View
-          style={[
-            styles.statusDot,
-            { backgroundColor: dotColor, opacity: isActiveState ? 1 : 0.45 },
-          ]}
-        />
-        <View style={styles.workspaceTextCol}>
-          <Text
-            style={[
-              styles.workspaceTitle,
-              { color: active ? colors.foreground : colors.foreground },
-              active && styles.workspaceTitleActive,
-            ]}
-            numberOfLines={1}
-          >
-            {label}
-          </Text>
-          {hasDiff ? (
-            <View style={styles.diffRow}>
-              {ws.diffStat!.additions > 0 ? (
-                <Text style={[styles.diffText, { color: colors.statusSuccess }]}>
-                  +{ws.diffStat!.additions}
+    <ContextMenuArea onContextMenu={openContextAt}>
+      <Pressable
+        onPress={() => navigation.openWorkspace(workspaceRef)}
+        onLongPress={() => openContextAt(16, 120)}
+        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+          styles.workspaceRow,
+          active && { backgroundColor: colors.surface2 },
+          !active && hovered && { backgroundColor: colors.surface2, opacity: 0.85 },
+          pressed && { opacity: 0.72 },
+        ]}
+      >
+        {({ hovered }: { pressed: boolean; hovered?: boolean }) => (
+          <>
+            <View style={styles.workspaceMain}>
+              <View
+                style={[
+                  styles.statusDot,
+                  { backgroundColor: dotColor, opacity: isActiveState ? 1 : 0.45 },
+                ]}
+              />
+              <View style={styles.workspaceTextCol}>
+                <Text
+                  style={[
+                    styles.workspaceTitle,
+                    { color: colors.foreground },
+                    active && styles.workspaceTitleActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {label}
                 </Text>
+                {hasDiff ? (
+                  <View style={styles.diffRow}>
+                    {ws.diffStat!.additions > 0 ? (
+                      <Text style={[styles.diffText, { color: colors.statusSuccess }]}>
+                        +{ws.diffStat!.additions}
+                      </Text>
+                    ) : null}
+                    {ws.diffStat!.deletions > 0 ? (
+                      <Text style={[styles.diffText, { color: colors.statusDanger }]}>
+                        -{ws.diffStat!.deletions}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            </View>
+            <View style={styles.workspaceRight}>
+              {ws.pinnedAt ? (
+                <Icon name="Pin" size={11} color={colors.foregroundMuted} />
               ) : null}
-              {ws.diffStat!.deletions > 0 ? (
-                <Text style={[styles.diffText, { color: colors.statusDanger }]}>
-                  -{ws.diffStat!.deletions}
+              {hovered ? (
+                <Pressable
+                  accessibilityLabel={`Actions for ${label}`}
+                  hitSlop={6}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    const ev = e.nativeEvent as { pageX?: number; pageY?: number };
+                    openContextAt(ev.pageX ?? 180, ev.pageY ?? 180);
+                  }}
+                  style={styles.rowIconBtn}
+                >
+                  <Icon name="EllipsisVertical" size={13} color={colors.foregroundMuted} />
+                </Pressable>
+              ) : timeText ? (
+                <Text style={[styles.timeText, { color: colors.foregroundMuted }]} numberOfLines={1}>
+                  {timeText}
                 </Text>
               ) : null}
             </View>
-          ) : null}
-        </View>
-      </View>
-      <View style={styles.workspaceRight}>
-        {ws.pinnedAt ? (
-          <Pressable
-            accessibilityLabel="Unpin workspace"
-            hitSlop={6}
-            onPress={(e) => {
-              e.stopPropagation?.();
-              void paseo.workspaces.ref(workspaceRef).setPinned(false);
-            }}
-          >
-            <Icon name="Pin" size={11} color={colors.foregroundMuted} />
-          </Pressable>
-        ) : null}
-        {timeText ? (
-          <Text style={[styles.timeText, { color: colors.foregroundMuted }]} numberOfLines={1}>
-            {timeText}
-          </Text>
-        ) : null}
-      </View>
-    </Pressable>
+          </>
+        )}
+      </Pressable>
+    </ContextMenuArea>
   );
 }
 
 function ProjectSection({
   projectRef,
+  projectId,
   shortName,
+  groupName,
   iconUri,
   workspaceRefs,
   collapsed,
   onToggleCollapse,
+  onOpenMenu,
+  onRequestMoveGroup,
+  onHideProject,
+  onRequestRename,
+  onRequestArchive,
   activeWorkspaceKey,
   navigation,
   theme,
 }: {
   projectRef: ProjectRef;
+  projectId: string;
   shortName: string;
+  groupName: string;
   iconUri?: string;
   workspaceRefs: readonly WorkspaceRef[];
   collapsed: boolean;
   onToggleCollapse: () => void;
+  onOpenMenu: (menu: ContextMenuState) => void;
+  onRequestMoveGroup: (target: MoveGroupTarget) => void;
+  onHideProject: (projectId: string) => void;
+  onRequestRename: (target: RenameTarget) => void;
+  onRequestArchive: (target: ArchiveTarget) => void;
   activeWorkspaceKey: string | null;
   navigation: PluginSidebarViewProps["navigation"];
   theme: PluginSidebarViewProps["theme"];
 }) {
   const colors = theme.colors;
 
+  const openProjectMenu = (x: number, y: number) => {
+    onOpenMenu({
+      title: shortName,
+      x,
+      y,
+      items: [
+        {
+          id: "new-ws",
+          label: "New workspace",
+          icon: "Plus",
+          onPress: () => navigation.openProject(projectRef),
+        },
+        {
+          id: "toggle",
+          label: collapsed ? "Expand project" : "Collapse project",
+          icon: collapsed ? "ChevronDown" : "ChevronRight",
+          onPress: onToggleCollapse,
+        },
+        {
+          id: "move",
+          label: "Move to company…",
+          icon: "FolderInput",
+          separatorBefore: true,
+          onPress: () =>
+            onRequestMoveGroup({
+              projectId,
+              projectName: shortName,
+              currentGroup: groupName,
+            }),
+        },
+        {
+          id: "hide",
+          label: "Hide project from sidebar",
+          icon: "EyeOff",
+          onPress: () => onHideProject(projectId),
+        },
+      ],
+    });
+  };
+
   return (
     <View style={styles.projectBlock}>
-      <View style={styles.projectHeaderRow}>
+      <ContextMenuArea onContextMenu={openProjectMenu}>
         <Pressable
           onPress={onToggleCollapse}
-          style={({ pressed }) => [styles.projectHeaderBtn, pressed && { opacity: 0.7 }]}
+          onLongPress={() => openProjectMenu(16, 120)}
+          style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [
+            styles.projectHeaderRow,
+            hovered && { backgroundColor: colors.surface2, borderRadius: 6 },
+          ]}
         >
-          <ProjectAvatar name={shortName} iconUri={iconUri} />
-          <Text style={[styles.projectTitle, { color: colors.foregroundMuted }]} numberOfLines={1}>
-            {shortName}
-          </Text>
-          {collapsed && workspaceRefs.length > 0 ? (
-            <Text style={[styles.projectCount, { color: colors.foregroundMuted }]}>
-              {workspaceRefs.length}
-            </Text>
-          ) : null}
+          {({ hovered }: { pressed: boolean; hovered?: boolean }) => (
+            <>
+              <View style={styles.projectHeaderBtn}>
+                {hovered ? (
+                  <Icon
+                    name={collapsed ? "ChevronRight" : "ChevronDown"}
+                    size={13}
+                    color={colors.foregroundMuted}
+                  />
+                ) : (
+                  <ProjectAvatar name={shortName} iconUri={iconUri} />
+                )}
+                <Text
+                  style={[styles.projectTitle, { color: colors.foregroundMuted }]}
+                  numberOfLines={1}
+                >
+                  {shortName}
+                </Text>
+                {collapsed && workspaceRefs.length > 0 ? (
+                  <Text style={[styles.projectCount, { color: colors.foregroundMuted }]}>
+                    {workspaceRefs.length}
+                  </Text>
+                ) : null}
+              </View>
+              <View style={styles.projectHeaderActions}>
+                <Pressable
+                  accessibilityLabel={`New workspace in ${shortName}`}
+                  hitSlop={6}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    navigation.openProject(projectRef);
+                  }}
+                  style={({ pressed }) => [styles.rowIconBtn, pressed && { opacity: 0.6 }]}
+                >
+                  <Icon name="Plus" size={14} color={colors.foregroundMuted} />
+                </Pressable>
+                <Pressable
+                  accessibilityLabel={`Project options for ${shortName}`}
+                  hitSlop={6}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    const ev = e.nativeEvent as { pageX?: number; pageY?: number };
+                    openProjectMenu(ev.pageX ?? 180, ev.pageY ?? 180);
+                  }}
+                  style={({ pressed }) => [styles.rowIconBtn, pressed && { opacity: 0.6 }]}
+                >
+                  <Icon name="EllipsisVertical" size={13} color={colors.foregroundMuted} />
+                </Pressable>
+              </View>
+            </>
+          )}
         </Pressable>
-        <Pressable
-          accessibilityLabel={`New workspace in ${shortName}`}
-          hitSlop={6}
-          onPress={() => navigation.openProject(projectRef)}
-          style={({ pressed }) => [styles.newWsIconBtn, pressed && { opacity: 0.6 }]}
-        >
-          <Icon name="Plus" size={14} color={colors.foregroundMuted} />
-        </Pressable>
-      </View>
+      </ContextMenuArea>
 
       {!collapsed ? (
         workspaceRefs.length > 0 ? (
@@ -235,13 +485,20 @@ function ProjectSection({
                 active={activeWorkspaceKey === wsRef.key}
                 navigation={navigation}
                 theme={theme}
+                onOpenMenu={onOpenMenu}
+                onRequestRename={onRequestRename}
+                onRequestArchive={onRequestArchive}
               />
             ))}
           </View>
         ) : (
           <Pressable
             onPress={() => navigation.openProject(projectRef)}
-            style={({ pressed }) => [styles.emptyNewWsRow, pressed && { opacity: 0.7 }]}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+              styles.emptyNewWsRow,
+              hovered && { backgroundColor: colors.surface2, borderRadius: 6 },
+              pressed && { opacity: 0.7 },
+            ]}
           >
             <Icon name="Plus" size={13} color={colors.foregroundMuted} />
             <Text style={[styles.emptyNewWsText, { color: colors.foregroundMuted }]}>
@@ -254,7 +511,6 @@ function ProjectSection({
   );
 }
 
-/** Collects project snapshot + workspaces to participate in group sorting and status rollups. */
 interface ResolvedProjectEntry {
   projectRef: ProjectRef;
   id: string;
@@ -326,6 +582,9 @@ function WorkspaceCollector({
     pinned: boolean;
     background: boolean;
     searchable: string;
+    sortName: string;
+    sortRecent: string;
+    sortCreated: string;
   }) => void;
 }) {
   const ws = useWorkspace(workspaceRef);
@@ -338,6 +597,9 @@ function WorkspaceCollector({
       pinned: Boolean(ws.pinnedAt),
       background: ws.background,
       searchable: `${ws.title ?? ""} ${ws.branch ?? ""} ${ws.name}`.toLowerCase(),
+      sortName: (ws.title ?? ws.branch ?? ws.name).toLowerCase(),
+      sortRecent: ws.lastPromptAt ?? ws.createdAt ?? "",
+      sortCreated: ws.createdAt ?? "",
     });
   }, [
     ws?.project.key,
@@ -347,6 +609,8 @@ function WorkspaceCollector({
     ws?.title,
     ws?.branch,
     ws?.name,
+    ws?.lastPromptAt,
+    ws?.createdAt,
     workspaceRef.key,
     onResolve,
   ]);
@@ -354,8 +618,10 @@ function WorkspaceCollector({
 }
 
 export function GroupedSidebarView(props: PluginSidebarViewProps) {
-  const { active, navigation, theme } = props;
+  const { active, navigation, theme, layout } = props;
   const colors = theme.colors;
+  const paseo = usePaseo();
+  const toast = useToast();
 
   const hostSettings = useSettings(sidebarConfigSettings);
   const deviceSettings = useSettings(sidebarDeviceSettings);
@@ -364,47 +630,61 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   const config: SidebarConfig =
     hostSettings.status === "ready" ? hostSettings.values : DEFAULT_SIDEBAR_CONFIG;
 
+  const [localDevice, setLocalDevice] = useState<SidebarDeviceState | null>(null);
+  const deviceState: SidebarDeviceState = useMemo(() => {
+    if (localDevice) return localDevice;
+    if (deviceSettings.status === "ready") return deviceSettings.values;
+    return DEFAULT_DEVICE_STATE;
+  }, [localDevice, deviceSettings]);
+
+  const collapsedGroups = useMemo(
+    () => new Set(deviceState.collapsedGroups),
+    [deviceState.collapsedGroups],
+  );
+  const collapsedProjects = useMemo(
+    () => new Set(deviceState.collapsedProjects),
+    [deviceState.collapsedProjects],
+  );
+  const hiddenProjects = useMemo(
+    () => new Set(deviceState.hiddenProjects),
+    [deviceState.hiddenProjects],
+  );
+
+  const updateDeviceState = useCallback(
+    (patch: Partial<SidebarDeviceState>) => {
+      const next: SidebarDeviceState = { ...deviceState, ...patch };
+      setLocalDevice(next);
+      if (deviceSettings.status === "ready") {
+        void deviceSettings.save(next, deviceSettings.revision);
+      }
+    },
+    [deviceState, deviceSettings],
+  );
+
+  const saveHostConfig = useCallback(
+    async (patch: Partial<SidebarConfig>) => {
+      if (hostSettings.status !== "ready") return;
+      const ok = await hostSettings.save({ ...hostSettings.values, ...patch }, hostSettings.revision);
+      if (!ok) toast.error("Could not save Grouped Sidebar settings");
+    },
+    [hostSettings, toast],
+  );
+
   const projectRefs = useProjects({ orderBy: "displayName" });
   const workspaceRefs = useWorkspaces({ orderBy: ["lastPromptAt", "desc"] });
 
   const [filterText, setFilterText] = useState("");
-  const [showFilter, setShowFilter] = useState(false);
+  const [showFilterPanel, setShowFilterPanel] = useState(false);
   const [iconsByProjectId, setIconsByProjectId] = useState<Record<string, string>>({});
 
-  // Local optimistic collapse state synced with device settings
-  const [localCollapsedGroups, setLocalCollapsedGroups] = useState<Set<string> | null>(null);
-  const [localCollapsedProjects, setLocalCollapsedProjects] = useState<Set<string> | null>(null);
+  // Context menu & modals
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [renameInput, setRenameInput] = useState("");
+  const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
+  const [moveTarget, setMoveTarget] = useState<MoveGroupTarget | null>(null);
+  const [customGroupInput, setCustomGroupInput] = useState("");
 
-  const collapsedGroups = useMemo(() => {
-    if (localCollapsedGroups) return localCollapsedGroups;
-    if (deviceSettings.status === "ready") return new Set(deviceSettings.values.collapsedGroups);
-    return new Set<string>();
-  }, [localCollapsedGroups, deviceSettings]);
-
-  const collapsedProjects = useMemo(() => {
-    if (localCollapsedProjects) return localCollapsedProjects;
-    if (deviceSettings.status === "ready") return new Set(deviceSettings.values.collapsedProjects);
-    return new Set<string>();
-  }, [localCollapsedProjects, deviceSettings]);
-
-  const persistDeviceState = useCallback(
-    (nextGroups: Set<string>, nextProjects: Set<string>) => {
-      setLocalCollapsedGroups(nextGroups);
-      setLocalCollapsedProjects(nextProjects);
-      if (deviceSettings.status === "ready") {
-        void deviceSettings.save(
-          {
-            collapsedGroups: [...nextGroups],
-            collapsedProjects: [...nextProjects],
-          },
-          deviceSettings.revision,
-        );
-      }
-    },
-    [deviceSettings],
-  );
-
-  // Maintain lightweight lookup maps fed by per-entity subscribers
   const [projectMeta, setProjectMeta] = useState<
     Record<
       string,
@@ -428,6 +708,9 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
         pinned: boolean;
         background: boolean;
         searchable: string;
+        sortName: string;
+        sortRecent: string;
+        sortCreated: string;
       }
     >
   >({});
@@ -479,6 +762,9 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
       pinned: boolean;
       background: boolean;
       searchable: string;
+      sortName: string;
+      sortRecent: string;
+      sortCreated: string;
     }) => {
       setWorkspaceMeta((prev) => {
         const cur = prev[entry.key];
@@ -488,7 +774,10 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
           cur.indicator === entry.indicator &&
           cur.pinned === entry.pinned &&
           cur.background === entry.background &&
-          cur.searchable === entry.searchable
+          cur.searchable === entry.searchable &&
+          cur.sortName === entry.sortName &&
+          cur.sortRecent === entry.sortRecent &&
+          cur.sortCreated === entry.sortCreated
         ) {
           return prev;
         }
@@ -500,6 +789,9 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
             pinned: entry.pinned,
             background: entry.background,
             searchable: entry.searchable,
+            sortName: entry.sortName,
+            sortRecent: entry.sortRecent,
+            sortCreated: entry.sortCreated,
           },
         };
       });
@@ -507,7 +799,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     [],
   );
 
-  // Load real project icons whenever projects or icon revisions change
   const iconSignature = useMemo(() => {
     return projectRefs
       .map((r) => {
@@ -539,23 +830,57 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   }, [iconSignature, readIcons]);
 
   const query = filterText.trim().toLowerCase();
+  const statusFilter = deviceState.statusFilter;
+  const sortBy = deviceState.sortBy;
 
-  // Pinned workspaces (shown at the very top, matching Paseo default)
+  const hasActiveFilters =
+    statusFilter !== "all" ||
+    sortBy !== "recent" ||
+    hiddenProjects.size > 0 ||
+    !config.showEmptyProjects ||
+    query.length > 0;
+
+  const allKnownGroups = useMemo(() => {
+    const set = new Set<string>(config.groupOrder);
+    for (const m of Object.values(projectMeta)) set.add(m.group);
+    return [...set].sort((a, b) => compareGroups(a, b, config.groupOrder));
+  }, [config.groupOrder, projectMeta]);
+
+  const hiddenProjectEntries = useMemo(() => {
+    return Object.values(projectMeta).filter((m) => hiddenProjects.has(m.id));
+  }, [projectMeta, hiddenProjects]);
+
+  const sortWorkspaceRefs = useCallback(
+    (refs: WorkspaceRef[]): WorkspaceRef[] => {
+      return [...refs].sort((a, b) => {
+        const ma = workspaceMeta[a.key];
+        const mb = workspaceMeta[b.key];
+        if (!ma || !mb) return 0;
+        if (sortBy === "name") return ma.sortName.localeCompare(mb.sortName);
+        if (sortBy === "created") return mb.sortCreated.localeCompare(ma.sortCreated);
+        return mb.sortRecent.localeCompare(ma.sortRecent);
+      });
+    },
+    [workspaceMeta, sortBy],
+  );
+
   const pinnedWorkspaceRefs = useMemo(() => {
-    return workspaceRefs.filter((ref) => {
+    const list = workspaceRefs.filter((ref) => {
       const m = workspaceMeta[ref.key];
       if (!m || m.background || !m.pinned) return false;
+      if (!matchesStatusFilter(statusFilter, m.indicator, m.pinned)) return false;
       if (!query) return true;
       return m.searchable.includes(query);
     });
-  }, [workspaceRefs, workspaceMeta, query]);
+    return sortWorkspaceRefs(list);
+  }, [workspaceRefs, workspaceMeta, statusFilter, query, sortWorkspaceRefs]);
 
-  // Build sorted company accordions
   const groups = useMemo(() => {
     const wsByProject = new Map<string, WorkspaceRef[]>();
     for (const ref of workspaceRefs) {
       const m = workspaceMeta[ref.key];
       if (!m || m.background) continue;
+      if (!matchesStatusFilter(statusFilter, m.indicator, m.pinned)) continue;
       if (query && !m.searchable.includes(query)) {
         const proj = projectMeta[m.projectKey];
         const projMatches =
@@ -574,7 +899,11 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     for (const projectRef of projectRefs) {
       const m = projectMeta[projectRef.key];
       if (!m) continue;
-      const wsList = wsByProject.get(projectRef.key) ?? [];
+      if (hiddenProjects.has(m.id)) continue;
+
+      const wsList = sortWorkspaceRefs(wsByProject.get(projectRef.key) ?? []);
+
+      if (statusFilter !== "all" && wsList.length === 0) continue;
 
       if (query) {
         const projMatches =
@@ -634,7 +963,17 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
       }
       return { name, projects, topIndicator, totalWorkspaces, activeCount };
     });
-  }, [projectRefs, workspaceRefs, projectMeta, workspaceMeta, config, query]);
+  }, [
+    projectRefs,
+    workspaceRefs,
+    projectMeta,
+    workspaceMeta,
+    config,
+    hiddenProjects,
+    statusFilter,
+    query,
+    sortWorkspaceRefs,
+  ]);
 
   const allCollapsed = groups.length > 0 && groups.every((g) => collapsedGroups.has(g.name));
 
@@ -642,47 +981,91 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     const next = new Set(collapsedGroups);
     if (next.has(name)) next.delete(name);
     else next.add(name);
-    persistDeviceState(next, collapsedProjects);
+    updateDeviceState({ collapsedGroups: [...next] });
   };
 
   const toggleProject = (projectId: string) => {
     const next = new Set(collapsedProjects);
     if (next.has(projectId)) next.delete(projectId);
     else next.add(projectId);
-    persistDeviceState(collapsedGroups, next);
+    updateDeviceState({ collapsedProjects: [...next] });
+  };
+
+  const hideProject = (projectId: string) => {
+    const next = new Set(hiddenProjects);
+    next.add(projectId);
+    updateDeviceState({ hiddenProjects: [...next] });
+    toast.show("Project hidden (restore from Filter menu)", { variant: "info" });
+  };
+
+  const unhideProject = (projectId: string) => {
+    const next = new Set(hiddenProjects);
+    next.delete(projectId);
+    updateDeviceState({ hiddenProjects: [...next] });
   };
 
   const toggleAllGroups = () => {
-    const next = allCollapsed ? new Set<string>() : new Set(groups.map((g) => g.name));
-    persistDeviceState(next, collapsedProjects);
+    const next = allCollapsed ? [] : groups.map((g) => g.name);
+    updateDeviceState({ collapsedGroups: next });
+  };
+
+  const handleConfirmRename = async (resetToDefault = false) => {
+    if (!renameTarget) return;
+    const nextTitle = resetToDefault ? null : renameInput.trim() || null;
+    try {
+      await paseo.workspaces.ref(renameTarget.workspaceRef).setTitle(nextTitle);
+      toast.show(nextTitle ? "Workspace renamed" : "Workspace title reset", { variant: "success" });
+      setRenameTarget(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!archiveTarget) return;
+    try {
+      await paseo.workspaces.ref(archiveTarget.workspaceRef).archive();
+      toast.show(`Archived ${archiveTarget.label}`, { variant: "info" });
+      setArchiveTarget(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleMoveToGroup = async (groupName: string) => {
+    if (!moveTarget) return;
+    const trimmed = groupName.trim();
+    if (!trimmed) return;
+    const nextMap = { ...config.projectGroups, [moveTarget.projectId]: trimmed };
+    await saveHostConfig({ projectGroups: nextMap });
+    toast.show(`Moved ${moveTarget.projectName} to ${trimmed}`, { variant: "success" });
+    setMoveTarget(null);
+    setCustomGroupInput("");
   };
 
   const activeWorkspaceKey = active.workspace?.key ?? null;
 
   return (
     <View style={styles.root}>
-      {/* Hidden per-entity hooks keep updates reactive without full-list churn */}
       {projectRefs.map((ref) => (
-        <ProjectCollector key={`pc:${ref.key}`} projectRef={ref} config={config} onResolve={onProjectResolve} />
+        <ProjectCollector
+          key={`pc:${ref.key}`}
+          projectRef={ref}
+          config={config}
+          onResolve={onProjectResolve}
+        />
       ))}
       {workspaceRefs.map((ref) => (
-        <WorkspaceCollector key={`wc:${ref.key}`} workspaceRef={ref} onResolve={onWorkspaceResolve} />
+        <WorkspaceCollector
+          key={`wc:${ref.key}`}
+          workspaceRef={ref}
+          onResolve={onWorkspaceResolve}
+        />
       ))}
 
       <View style={styles.toolbar}>
         <Text style={[styles.toolbarLabel, { color: colors.foregroundMuted }]}>Workspaces</Text>
         <View style={styles.toolbarActions}>
-          <Pressable
-            accessibilityLabel="Filter workspaces"
-            hitSlop={6}
-            onPress={() => {
-              setShowFilter((v) => !v);
-              if (showFilter) setFilterText("");
-            }}
-            style={({ pressed }) => [styles.toolbarBtn, pressed && { opacity: 0.6 }]}
-          >
-            <Icon name="Search" size={14} color={showFilter ? colors.accent : colors.foregroundMuted} />
-          </Pressable>
           <Pressable
             accessibilityLabel={allCollapsed ? "Expand all groups" : "Collapse all groups"}
             hitSlop={6}
@@ -695,22 +1078,189 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
               color={colors.foregroundMuted}
             />
           </Pressable>
+          <Pressable
+            accessibilityLabel="Filter projects and workspaces"
+            hitSlop={6}
+            onPress={() => setShowFilterPanel((v) => !v)}
+            style={({ pressed }) => [
+              styles.toolbarBtn,
+              showFilterPanel && { backgroundColor: colors.surface2 },
+              pressed && { opacity: 0.6 },
+            ]}
+          >
+            <View>
+              <Icon
+                name="SlidersHorizontal"
+                size={14}
+                color={showFilterPanel || hasActiveFilters ? colors.accent : colors.foregroundMuted}
+              />
+              {hasActiveFilters && !showFilterPanel ? (
+                <View style={[styles.filterBadgeDot, { backgroundColor: colors.accent }]} />
+              ) : null}
+            </View>
+          </Pressable>
         </View>
       </View>
 
-      {showFilter ? (
-        <View style={[styles.filterBox, { backgroundColor: colors.surface2, borderColor: colors.border }]}>
-          <TextInput
-            value={filterText}
-            onChangeText={setFilterText}
-            placeholder="Filter company, project, or branch…"
-            placeholderTextColor={colors.foregroundMuted}
-            style={[styles.filterInput, { color: colors.foreground }]}
-            autoFocus
-          />
-          {filterText ? (
-            <Pressable onPress={() => setFilterText("")} hitSlop={6}>
-              <Icon name="X" size={13} color={colors.foregroundMuted} />
+      {showFilterPanel ? (
+        <View
+          style={[
+            styles.filterPanel,
+            { backgroundColor: colors.surface1, borderColor: colors.border },
+          ]}
+        >
+          <View
+            style={[
+              styles.filterSearchBox,
+              { backgroundColor: colors.surface2, borderColor: colors.border },
+            ]}
+          >
+            <Icon name="Search" size={12} color={colors.foregroundMuted} />
+            <TextInput
+              value={filterText}
+              onChangeText={setFilterText}
+              placeholder="Filter company, project, branch…"
+              placeholderTextColor={colors.foregroundMuted}
+              style={[styles.filterInput, { color: colors.foreground }]}
+            />
+            {filterText ? (
+              <Pressable onPress={() => setFilterText("")} hitSlop={6}>
+                <Icon name="X" size={12} color={colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          <View style={styles.filterSection}>
+            <Text style={[styles.filterHeading, { color: colors.foregroundMuted }]}>Status</Text>
+            <View style={styles.chipRow}>
+              {STATUS_FILTER_OPTIONS.map((opt) => {
+                const selected = statusFilter === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => updateDeviceState({ statusFilter: opt.id })}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selected ? colors.accent : colors.surface2,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: selected ? colors.accentForeground : colors.foreground },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.filterSection}>
+            <Text style={[styles.filterHeading, { color: colors.foregroundMuted }]}>Sort</Text>
+            <View style={styles.chipRow}>
+              {SORT_OPTIONS.map((opt) => {
+                const selected = sortBy === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => updateDeviceState({ sortBy: opt.id })}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selected ? colors.accent : colors.surface2,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: selected ? colors.accentForeground : colors.foreground },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.filterToggles}>
+            <Pressable
+              onPress={() => void saveHostConfig({ showEmptyProjects: !config.showEmptyProjects })}
+              style={styles.filterToggleRow}
+            >
+              <Text style={[styles.filterToggleLabel, { color: colors.foreground }]}>
+                Show empty projects
+              </Text>
+              <Icon
+                name={config.showEmptyProjects ? "CheckSquare" : "Square"}
+                size={14}
+                color={config.showEmptyProjects ? colors.accent : colors.foregroundMuted}
+              />
+            </Pressable>
+            <Pressable
+              onPress={() => void saveHostConfig({ stripGroupPrefix: !config.stripGroupPrefix })}
+              style={styles.filterToggleRow}
+            >
+              <Text style={[styles.filterToggleLabel, { color: colors.foreground }]}>
+                Strip company prefix
+              </Text>
+              <Icon
+                name={config.stripGroupPrefix ? "CheckSquare" : "Square"}
+                size={14}
+                color={config.stripGroupPrefix ? colors.accent : colors.foregroundMuted}
+              />
+            </Pressable>
+          </View>
+
+          {hiddenProjectEntries.length > 0 ? (
+            <View style={styles.filterSection}>
+              <View style={styles.filterSectionHeader}>
+                <Text style={[styles.filterHeading, { color: colors.foregroundMuted }]}>
+                  Hidden projects ({hiddenProjectEntries.length})
+                </Text>
+                <Pressable onPress={() => updateDeviceState({ hiddenProjects: [] })}>
+                  <Text style={[styles.resetLink, { color: colors.accent }]}>Show all</Text>
+                </Pressable>
+              </View>
+              <View style={styles.chipRow}>
+                {hiddenProjectEntries.map((p) => (
+                  <Pressable
+                    key={p.id}
+                    onPress={() => unhideProject(p.id)}
+                    style={[styles.chip, { backgroundColor: colors.surface2 }]}
+                  >
+                    <Text style={[styles.chipText, { color: colors.foreground }]}>
+                      + {p.shortName}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {hasActiveFilters ? (
+            <Pressable
+              onPress={() => {
+                setFilterText("");
+                updateDeviceState({
+                  statusFilter: "all",
+                  sortBy: "recent",
+                  hiddenProjects: [],
+                });
+                if (!config.showEmptyProjects) {
+                  void saveHostConfig({ showEmptyProjects: true });
+                }
+              }}
+              style={[styles.clearFiltersBtn, { borderTopColor: colors.border }]}
+            >
+              <Text style={[styles.resetLink, { color: colors.accent }]}>Reset all filters</Text>
             </Pressable>
           ) : null}
         </View>
@@ -727,53 +1277,89 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                 active={activeWorkspaceKey === ref.key}
                 navigation={navigation}
                 theme={theme}
+                onOpenMenu={setContextMenu}
+                onRequestRename={(t) => {
+                  setRenameTarget(t);
+                  setRenameInput(t.currentTitle);
+                }}
+                onRequestArchive={setArchiveTarget}
               />
             ))}
           </View>
         ) : null}
 
         {groups.map((group) => {
-          const isCollapsed = !query && collapsedGroups.has(group.name);
+          const isCollapsed = !query && statusFilter === "all" && collapsedGroups.has(group.name);
           const hasAttention = group.topIndicator !== "done";
+
+          const openGroupMenu = (x: number, y: number) => {
+            setContextMenu({
+              title: group.name,
+              x,
+              y,
+              items: [
+                {
+                  id: "toggle-group",
+                  label: isCollapsed ? "Expand group" : "Collapse group",
+                  icon: isCollapsed ? "ChevronDown" : "ChevronRight",
+                  onPress: () => toggleGroup(group.name),
+                },
+                {
+                  id: "toggle-all",
+                  label: allCollapsed ? "Expand all groups" : "Collapse all groups",
+                  icon: allCollapsed ? "ChevronsDownUp" : "ChevronsUpDown",
+                  separatorBefore: true,
+                  onPress: toggleAllGroups,
+                },
+              ],
+            });
+          };
 
           return (
             <View key={group.name} style={styles.groupBlock}>
-              <Pressable
-                onPress={() => toggleGroup(group.name)}
-                style={({ pressed }) => [
-                  styles.groupHeader,
-                  pressed && { opacity: 0.75 },
-                ]}
-              >
-                <View style={styles.groupHeaderLeft}>
-                  <Icon
-                    name={isCollapsed ? "ChevronRight" : "ChevronDown"}
-                    size={14}
-                    color={colors.foregroundMuted}
-                  />
-                  <Text style={[styles.groupTitle, { color: colors.foreground }]} numberOfLines={1}>
-                    {group.name}
-                  </Text>
-                </View>
-
-                <View style={styles.groupHeaderRight}>
-                  {isCollapsed && hasAttention ? (
-                    <View
-                      style={[
-                        styles.statusDot,
-                        { backgroundColor: indicatorColor(group.topIndicator, colors) },
-                      ]}
+              <ContextMenuArea onContextMenu={openGroupMenu}>
+                <Pressable
+                  onPress={() => toggleGroup(group.name)}
+                  onLongPress={() => openGroupMenu(16, 120)}
+                  style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+                    styles.groupHeader,
+                    hovered && { backgroundColor: colors.surface2 },
+                    pressed && { opacity: 0.75 },
+                  ]}
+                >
+                  <View style={styles.groupHeaderLeft}>
+                    <Icon
+                      name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+                      size={14}
+                      color={colors.foregroundMuted}
                     />
-                  ) : null}
-                  <View style={[styles.countPill, { backgroundColor: colors.surface2 }]}>
-                    <Text style={[styles.countPillText, { color: colors.foregroundMuted }]}>
-                      {group.totalWorkspaces > 0
-                        ? `${group.projects.length} · ${group.totalWorkspaces}`
-                        : String(group.projects.length)}
+                    <Text
+                      style={[styles.groupTitle, { color: colors.foreground }]}
+                      numberOfLines={1}
+                    >
+                      {group.name}
                     </Text>
                   </View>
-                </View>
-              </Pressable>
+
+                  <View style={styles.groupHeaderRight}>
+                    {isCollapsed && hasAttention ? (
+                      <View
+                        style={[
+                          styles.statusDot,
+                          { backgroundColor: indicatorColor(group.topIndicator, colors) },
+                        ]}
+                      />
+                    ) : null}
+                    <View style={[styles.countPill, { backgroundColor: colors.surface2 }]}>
+                      <Text style={[styles.countPillText, { color: colors.foregroundMuted }]}>
+                        {group.totalWorkspaces > 0
+                          ? `${group.projects.length} · ${group.totalWorkspaces}`
+                          : String(group.projects.length)}
+                      </Text>
+                    </View>
+                  </View>
+                </Pressable>
+              </ContextMenuArea>
 
               {!isCollapsed ? (
                 <View style={[styles.groupBody, { borderLeftColor: colors.border }]}>
@@ -781,11 +1367,24 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                     <ProjectSection
                       key={proj.projectRef.key}
                       projectRef={proj.projectRef}
+                      projectId={proj.id}
                       shortName={proj.shortName}
+                      groupName={group.name}
                       iconUri={iconsByProjectId[proj.id]}
                       workspaceRefs={proj.workspaceRefs}
-                      collapsed={!query && collapsedProjects.has(proj.id)}
+                      collapsed={!query && statusFilter === "all" && collapsedProjects.has(proj.id)}
                       onToggleCollapse={() => toggleProject(proj.id)}
+                      onOpenMenu={setContextMenu}
+                      onRequestMoveGroup={(t) => {
+                        setMoveTarget(t);
+                        setCustomGroupInput("");
+                      }}
+                      onHideProject={hideProject}
+                      onRequestRename={(t) => {
+                        setRenameTarget(t);
+                        setRenameInput(t.currentTitle);
+                      }}
+                      onRequestArchive={setArchiveTarget}
                       activeWorkspaceKey={activeWorkspaceKey}
                       navigation={navigation}
                       theme={theme}
@@ -799,10 +1398,167 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
 
         {groups.length === 0 ? (
           <Text style={[styles.emptyState, { color: colors.foregroundMuted }]}>
-            {query ? "No matching projects or workspaces." : "No projects yet."}
+            {hasActiveFilters ? "No matching projects or workspaces." : "No projects yet."}
           </Text>
         ) : null}
       </ScrollView>
+
+      <ContextMenuHost
+        menu={contextMenu}
+        compact={layout.compact}
+        onClose={() => setContextMenu(null)}
+        theme={theme}
+      />
+
+      {/* Rename workspace modal */}
+      <Modal
+        title="Rename workspace"
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
+      >
+        <Modal.Content>
+          <View style={styles.modalBody}>
+            <Text style={[styles.modalHint, { color: colors.foregroundMuted }]}>
+              Default: {renameTarget?.fallbackName}
+            </Text>
+            <TextInput
+              value={renameInput}
+              onChangeText={setRenameInput}
+              placeholder="Workspace title…"
+              placeholderTextColor={colors.foregroundMuted}
+              style={[
+                styles.modalInput,
+                {
+                  color: colors.foreground,
+                  backgroundColor: colors.surface2,
+                  borderColor: colors.border,
+                },
+              ]}
+              autoFocus
+              onSubmitEditing={() => void handleConfirmRename(false)}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => void handleConfirmRename(true)}
+                style={[styles.modalBtn, { backgroundColor: colors.surface2 }]}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.foreground }]}>Reset</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleConfirmRename(false)}
+                style={[styles.modalBtn, { backgroundColor: colors.accent }]}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.accentForeground }]}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
+
+      {/* Archive confirmation modal */}
+      <Modal
+        title="Archive workspace"
+        open={Boolean(archiveTarget)}
+        onOpenChange={(open) => !open && setArchiveTarget(null)}
+      >
+        <Modal.Content>
+          <View style={styles.modalBody}>
+            <Text style={[styles.modalText, { color: colors.foreground }]}>
+              Archive "{archiveTarget?.label}"? Its local branch is kept; any active agents in it
+              will be archived.
+            </Text>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setArchiveTarget(null)}
+                style={[styles.modalBtn, { backgroundColor: colors.surface2 }]}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.foreground }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleConfirmArchive()}
+                style={[styles.modalBtn, { backgroundColor: colors.statusDanger }]}
+              >
+                <Text style={[styles.modalBtnText, { color: "#ffffff" }]}>Archive</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
+
+      {/* Move project to company modal */}
+      <Modal
+        title={moveTarget ? `Move "${moveTarget.projectName}"` : "Move project"}
+        open={Boolean(moveTarget)}
+        onOpenChange={(open) => !open && setMoveTarget(null)}
+      >
+        <Modal.Content>
+          <View style={styles.modalBody}>
+            <Text style={[styles.modalHint, { color: colors.foregroundMuted }]}>
+              Choose a company/group or create a new one:
+            </Text>
+            <View style={styles.chipRow}>
+              {allKnownGroups.map((g) => {
+                const isCurrent = moveTarget?.currentGroup === g;
+                return (
+                  <Pressable
+                    key={g}
+                    onPress={() => void handleMoveToGroup(g)}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: isCurrent ? colors.accent : colors.surface2 },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: isCurrent ? colors.accentForeground : colors.foreground },
+                      ]}
+                    >
+                      {g}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <TextInput
+              value={customGroupInput}
+              onChangeText={setCustomGroupInput}
+              placeholder="Or type a new company name…"
+              placeholderTextColor={colors.foregroundMuted}
+              style={[
+                styles.modalInput,
+                {
+                  color: colors.foreground,
+                  backgroundColor: colors.surface2,
+                  borderColor: colors.border,
+                },
+              ]}
+              onSubmitEditing={() => void handleMoveToGroup(customGroupInput)}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setMoveTarget(null)}
+                style={[styles.modalBtn, { backgroundColor: colors.surface2 }]}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.foreground }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                disabled={!customGroupInput.trim()}
+                onPress={() => void handleMoveToGroup(customGroupInput)}
+                style={[
+                  styles.modalBtn,
+                  {
+                    backgroundColor: colors.accent,
+                    opacity: customGroupInput.trim() ? 1 : 0.45,
+                  },
+                ]}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.accentForeground }]}>Move</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
     </View>
   );
 }
@@ -826,17 +1582,31 @@ const styles = StyleSheet.create({
   toolbarActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 6,
   },
   toolbarBtn: {
-    padding: 3,
+    padding: 4,
     borderRadius: 5,
   },
-  filterBox: {
+  filterBadgeDot: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  filterPanel: {
+    marginHorizontal: 8,
+    marginBottom: 8,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 10,
+  },
+  filterSearchBox: {
     flexDirection: "row",
     alignItems: "center",
-    marginHorizontal: 10,
-    marginBottom: 8,
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 6,
@@ -847,6 +1617,55 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 12,
     padding: 0,
+  },
+  filterSection: {
+    gap: 5,
+  },
+  filterSectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  filterHeading: {
+    fontSize: 10.5,
+    fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  chipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 5,
+  },
+  chip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  chipText: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  filterToggles: {
+    gap: 6,
+  },
+  filterToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 2,
+  },
+  filterToggleLabel: {
+    fontSize: 12,
+  },
+  clearFiltersBtn: {
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+  },
+  resetLink: {
+    fontSize: 11.5,
+    fontWeight: "600",
   },
   scroll: {
     flex: 1,
@@ -934,6 +1753,11 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
+  projectHeaderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
   projectIconImg: {
     width: 16,
     height: 16,
@@ -960,7 +1784,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontVariant: ["tabular-nums"],
   },
-  newWsIconBtn: {
+  rowIconBtn: {
     padding: 3,
     borderRadius: 4,
   },
@@ -1034,5 +1858,37 @@ const styles = StyleSheet.create({
     fontSize: 12,
     textAlign: "center",
     paddingVertical: 20,
+  },
+  modalBody: {
+    gap: 12,
+  },
+  modalHint: {
+    fontSize: 12,
+  },
+  modalText: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  modalInput: {
+    fontSize: 13,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  modalActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+    marginTop: 4,
+  },
+  modalBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  modalBtnText: {
+    fontSize: 13,
+    fontWeight: "600",
   },
 });

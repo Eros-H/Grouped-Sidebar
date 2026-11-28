@@ -37,14 +37,37 @@ export const sidebarConfigSettings = defineSettings({
   schema: SidebarConfigSchema,
 });
 
+export const StatusFilterSchema = z.enum([
+  "all",
+  "active",
+  "needs_input",
+  "running",
+  "failed",
+  "pinned",
+]);
+
+export type StatusFilter = z.infer<typeof StatusFilterSchema>;
+
+export const SortBySchema = z.enum(["recent", "name", "created"]);
+
+export type SortBy = z.infer<typeof SortBySchema>;
+
 export const SidebarDeviceStateSchema = z.object({
   /** Group keys that are currently collapsed on this device. */
   collapsedGroups: z.array(z.string()).default([]),
   /** Project IDs that are currently collapsed on this device. */
   collapsedProjects: z.array(z.string()).default([]),
+  /** Project IDs hidden from the sidebar on this device. */
+  hiddenProjects: z.array(z.string()).default([]),
+  /** Active workspace status filter. */
+  statusFilter: StatusFilterSchema.default("all"),
+  /** Workspace sort order within each project. */
+  sortBy: SortBySchema.default("recent"),
 });
 
 export type SidebarDeviceState = z.infer<typeof SidebarDeviceStateSchema>;
+
+export const DEFAULT_DEVICE_STATE: SidebarDeviceState = SidebarDeviceStateSchema.parse({});
 
 /** Device-scoped settings so accordion open/closed state stays independent per device. */
 export const sidebarDeviceSettings = defineSettings({
