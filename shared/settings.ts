@@ -18,9 +18,7 @@ export const SidebarConfigSchema = z.object({
   /** Default group name for projects that match no prefix, folder, or custom rule. */
   defaultGroup: z.string().min(1).default("Personal"),
   /** Preferred ordering of company/group accordions (unlisted groups follow alphabetically). */
-  groupOrder: z
-    .array(z.string())
-    .default(["Personal", "Bioflore", "Marcelo", "Titan", "LookUp", "Lacrux", "Paseo"]),
+  groupOrder: z.array(z.string()).default([]),
   /** Explicit projectId -> group name overrides. */
   projectGroups: z.record(z.string(), z.string()).default({}),
   /** Explicit per-company project ordering: groupName -> ordered projectIds. */

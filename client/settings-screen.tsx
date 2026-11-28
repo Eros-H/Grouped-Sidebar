@@ -51,7 +51,7 @@ export function GroupedSidebarSettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="Strip company prefix inside accordions"
-            hint='Hides redundant prefixes like "Bioflore · " when the project is inside the Bioflore accordion.'
+            hint='Hides redundant prefixes like "Acme · " when the project is inside the Acme accordion.'
             value={current.stripGroupPrefix}
             onValueChange={(value) => void savePatch({ stripGroupPrefix: value })}
           />

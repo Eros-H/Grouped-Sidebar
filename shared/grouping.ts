@@ -5,7 +5,7 @@
  *  1. Explicit `projectGroups[project.id]` override from host settings
  *  2. Custom `rules` (substring match on rootPath or displayName)
  *  3. Explicit prefix in `displayName` ("Company · Project" or "Company / Project")
- *  4. Folder-path heuristics (e.g. `.../repos/<company>/<repo>`, `paseo-*`, `lookup*`, `lacrux*`)
+ *  4. Parent-folder heuristic (`.../repos/<group>/<repo>` -> "<Group>")
  *  5. Fallback `defaultGroup` (default: "Personal")
  */
 import type { SidebarConfig } from "./settings.ts";
@@ -22,27 +22,7 @@ export interface ResolvedProjectGroup {
   shortName: string;
 }
 
-const KNOWN_PATH_GROUPS: ReadonlyArray<{ pattern: RegExp; group: string }> = [
-  { pattern: /(?:^|\/)paseo-[^/]+$/i, group: "Paseo" },
-  { pattern: /(?:^|\/)lookup(?:-[^/]+)?$/i, group: "LookUp" },
-  { pattern: /(?:^|\/)lacrux(?:-[^/]+)?$/i, group: "Lacrux" },
-];
-
-const SPECIAL_FOLDER_NAMES: Readonly<Record<string, string>> = {
-  bioflore: "Bioflore",
-  marcelo: "Marcelo",
-  titan: "Titan",
-  lookup: "LookUp",
-  lacrux: "Lacrux",
-  paseo: "Paseo",
-  onn: "ONN",
-};
-
 function titleCaseSegment(segment: string): string {
-  const lower = segment.toLowerCase();
-  if (Object.prototype.hasOwnProperty.call(SPECIAL_FOLDER_NAMES, lower)) {
-    return SPECIAL_FOLDER_NAMES[lower];
-  }
   return segment
     .split(/[-_\s]+/)
     .filter(Boolean)
@@ -64,14 +44,10 @@ export function splitPrefixedName(displayName: string): { prefix: string; rest: 
   return { prefix, rest };
 }
 
-/** Infers a company/group from a nested `/repos/<company>/<repo>` or known project slug. */
+/** Infers a company/group from a nested `.../repos/<group>/<repo>` parent folder. */
 export function inferGroupFromPath(rootPath: string): string | null {
   const norm = normalizePath(rootPath);
   if (!norm) return null;
-
-  for (const { pattern, group } of KNOWN_PATH_GROUPS) {
-    if (pattern.test(norm)) return group;
-  }
 
   // Match `.../repos/<company>/<repo>` (two segments beneath `repos/`).
   const reposMatch = /(?:^|\/)repos\/([^/]+)\/[^/]+$/i.exec(norm);
@@ -123,7 +99,7 @@ export function resolveProjectGroup(
     }
   }
 
-  // 3. Display name prefix ("Bioflore · Maká" -> "Bioflore")
+  // 3. Display name prefix ("Acme · Web App" -> "Acme")
   if (!group) {
     const prefixed = splitPrefixedName(project.displayName);
     if (prefixed) {
@@ -131,7 +107,7 @@ export function resolveProjectGroup(
     }
   }
 
-  // 4. Folder-path heuristic ("/root/repos/bioflore/maka" -> "Bioflore")
+  // 4. Folder-path heuristic ("/home/me/repos/acme/web-app" -> "Acme")
   if (!group) {
     group = inferGroupFromPath(project.rootPath);
   }

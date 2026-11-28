@@ -16,28 +16,37 @@ import { detectImageMime } from "./project-icons.ts";
 
 test("resolveProjectGroup groups by prefix and strips redundant prefix", () => {
   const res = resolveProjectGroup(
-    { id: "prj_1", displayName: "Bioflore · Maká", rootPath: "/root/repos/bioflore/maka" },
+    { id: "prj_1", displayName: "Acme · Web App", rootPath: "/home/me/repos/acme/web-app" },
     DEFAULT_SIDEBAR_CONFIG,
   );
-  assert.equal(res.group, "Bioflore");
-  assert.equal(res.shortName, "Maká");
+  assert.equal(res.group, "Acme");
+  assert.equal(res.shortName, "Web App");
 });
 
 test("resolveProjectGroup preserves company grouping from folder path even after prefix is removed", () => {
   const res = resolveProjectGroup(
-    { id: "prj_2", displayName: "MGS Android", rootPath: "/root/repos/marcelo/mgs-mobile" },
+    { id: "prj_2", displayName: "Mobile App", rootPath: "/home/me/repos/globex/mobile-app" },
     DEFAULT_SIDEBAR_CONFIG,
   );
-  assert.equal(res.group, "Marcelo");
-  assert.equal(res.shortName, "MGS Android");
+  assert.equal(res.group, "Globex");
+  assert.equal(res.shortName, "Mobile App");
 });
 
-test("inferGroupFromPath classifies Paseo plugins, LookUp, Lacrux, and nested company folders", () => {
-  assert.equal(inferGroupFromPath("/root/repos/paseo-usage-metrics"), "Paseo");
-  assert.equal(inferGroupFromPath("/root/repos/lookup-ios"), "LookUp");
-  assert.equal(inferGroupFromPath("/root/repos/lacrux-cdl"), "Lacrux");
-  assert.equal(inferGroupFromPath("/root/repos/titan/mercurio"), "Titan");
-  assert.equal(inferGroupFromPath("/root/repos/sickman-ops"), null);
+test("inferGroupFromPath title-cases nested parent folders and ignores top-level or hidden folders", () => {
+  assert.equal(inferGroupFromPath("/home/me/repos/initech/billing-api"), "Initech");
+  assert.equal(inferGroupFromPath("/home/me/repos/open-source/cli-tool"), "Open Source");
+  assert.equal(inferGroupFromPath("C:\\Users\\me\\repos\\acme\\web-app"), "Acme");
+  assert.equal(inferGroupFromPath("/home/me/repos/dotfiles"), null);
+  assert.equal(inferGroupFromPath("/home/me/repos/.worktrees/web-app"), null);
+});
+
+test("resolveProjectGroup falls back to the default group", () => {
+  const res = resolveProjectGroup(
+    { id: "prj_3", displayName: "dotfiles", rootPath: "/home/me/repos/dotfiles" },
+    DEFAULT_SIDEBAR_CONFIG,
+  );
+  assert.equal(res.group, "Personal");
+  assert.equal(res.shortName, "dotfiles");
 });
 
 test("resolveProjectGroup honors explicit project overrides and custom rules", () => {
@@ -61,15 +70,15 @@ test("splitPrefixedName and stripMatchingPrefix handle middle dot and slash", ()
     prefix: "Paseo",
     rest: "Usage Metrics",
   });
-  assert.equal(stripMatchingPrefix("Marcelo · QFrota", "Marcelo"), "QFrota");
-  assert.equal(stripMatchingPrefix("Titan - Mercurio", "Titan"), "Mercurio");
-  assert.equal(stripMatchingPrefix("Other · Foo", "Bioflore"), "Other · Foo");
+  assert.equal(stripMatchingPrefix("Globex · Mobile App", "Globex"), "Mobile App");
+  assert.equal(stripMatchingPrefix("Initech - Billing API", "Initech"), "Billing API");
+  assert.equal(stripMatchingPrefix("Other · Foo", "Acme"), "Other · Foo");
 });
 
 test("compareGroups puts preferred groups first and sorts remaining alphabetically", () => {
-  const groups = ["Zebra", "Bioflore", "Personal", "Alpha", "Marcelo"];
-  const sorted = [...groups].sort((a, b) => compareGroups(a, b, ["Personal", "Bioflore", "Marcelo"]));
-  assert.deepEqual(sorted, ["Personal", "Bioflore", "Marcelo", "Alpha", "Zebra"]);
+  const groups = ["Zebra", "Acme", "Personal", "Alpha", "Globex"];
+  const sorted = [...groups].sort((a, b) => compareGroups(a, b, ["Personal", "Acme", "Globex"]));
+  assert.deepEqual(sorted, ["Personal", "Acme", "Globex", "Alpha", "Zebra"]);
 });
 
 test("compareProjectsByOrder honors custom project order and falls back alphabetically", () => {
