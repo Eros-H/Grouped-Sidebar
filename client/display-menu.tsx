@@ -14,7 +14,6 @@ import type {
   SidebarConfig,
   SidebarDeviceState,
   SortBy,
-  StatusFilter,
   TitleSource,
 } from "../shared/settings";
 import {
@@ -28,7 +27,7 @@ import {
   PASEO_UI_FONT_FAMILY,
 } from "./paseo-tokens";
 
-type SubPageId = "sort" | "title" | "show" | "checks" | "projects" | "status";
+type SubPageId = "sort" | "title" | "show" | "checks" | "projects";
 type SheetPageId = "root" | SubPageId;
 
 export interface FilterableProject {
@@ -68,16 +67,6 @@ const CHECKS_LABELS: Record<ChecksDisplay, string> = {
   iconAndText: "Icon & text",
   icon: "Icon only",
   none: "Hidden",
-};
-
-const STATUS_LABELS: Record<StatusFilter, string> = {
-  all: "All",
-  active: "Active",
-  needs_input: "Needs input",
-  attention: "Unread",
-  running: "Running",
-  failed: "Failed",
-  pinned: "Pinned",
 };
 
 interface DomRectLike {
@@ -272,7 +261,6 @@ export function DisplayPreferencesPopover({
   deviceState,
   projects,
   onUpdateDevice,
-  onUpdateConfig,
   onResetFilters,
   hasActiveFilters,
   theme,
@@ -285,7 +273,6 @@ export function DisplayPreferencesPopover({
   deviceState: SidebarDeviceState;
   projects: readonly FilterableProject[];
   onUpdateDevice: (patch: Partial<SidebarDeviceState>) => void;
-  onUpdateConfig: (patch: Partial<SidebarConfig>) => void;
   onResetFilters: () => void;
   hasActiveFilters: boolean;
   theme: PluginSidebarViewProps["theme"];
@@ -601,23 +588,6 @@ export function DisplayPreferencesPopover({
             onPointerEnter={hoverOtherRow}
             colors={colors}
           />
-          <View style={[styles.separator, { backgroundColor: colors.border }]} />
-          <MenuCheckOptionRow
-            label="Empty projects"
-            icon="Folder"
-            selected={config.showEmptyProjects}
-            onPress={() => onUpdateConfig({ showEmptyProjects: !config.showEmptyProjects })}
-            onPointerEnter={hoverOtherRow}
-            colors={colors}
-          />
-          <MenuCheckOptionRow
-            label="Strip company prefix"
-            icon="Scissors"
-            selected={config.stripGroupPrefix}
-            onPress={() => onUpdateConfig({ stripGroupPrefix: !config.stripGroupPrefix })}
-            onPointerEnter={hoverOtherRow}
-            colors={colors}
-          />
         </View>
       );
     }
@@ -646,24 +616,6 @@ export function DisplayPreferencesPopover({
             onPress={() => onUpdateDevice({ checksDisplay: "none" })}
             colors={colors}
           />
-        </View>
-      );
-    }
-
-    if (pageId === "status") {
-      return (
-        <View>
-          {(["all", "active", "needs_input", "attention", "running", "failed", "pinned"] as const).map(
-            (id) => (
-              <MenuCheckOptionRow
-                key={id}
-                label={STATUS_LABELS[id]}
-                selected={deviceState.statusFilter === id}
-                onPress={() => onUpdateDevice({ statusFilter: id })}
-                colors={colors}
-              />
-            ),
-          )}
         </View>
       );
     }
@@ -832,34 +784,22 @@ export function DisplayPreferencesPopover({
           onPress={() => (isSheet ? setSheetPage("show") : openSub1Now("show"))}
           colors={colors}
         />
-        <View style={[styles.separator, { backgroundColor: colors.border }]} />
         {projects.length > 1 ? (
-          <MenuSubTriggerRow
-            id="projects"
-            label="Project"
-            indicator={hasProjectFilter}
-            active={!isSheet && activeSub1 === "projects"}
-            onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
-            onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
-            registerRowRef={!isSheet ? registerRowRef : undefined}
-            onPress={() => (isSheet ? setSheetPage("projects") : openSub1Now("projects"))}
-            colors={colors}
-          />
+          <>
+            <View style={[styles.separator, { backgroundColor: colors.border }]} />
+            <MenuSubTriggerRow
+              id="projects"
+              label="Project"
+              indicator={hasProjectFilter}
+              active={!isSheet && activeSub1 === "projects"}
+              onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
+              onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
+              registerRowRef={!isSheet ? registerRowRef : undefined}
+              onPress={() => (isSheet ? setSheetPage("projects") : openSub1Now("projects"))}
+              colors={colors}
+            />
+          </>
         ) : null}
-        <MenuSubTriggerRow
-          id="status"
-          label="Status"
-          value={
-            deviceState.statusFilter !== "all" ? STATUS_LABELS[deviceState.statusFilter] : undefined
-          }
-          indicator={deviceState.statusFilter !== "all"}
-          active={!isSheet && activeSub1 === "status"}
-          onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
-          onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
-          registerRowRef={!isSheet ? registerRowRef : undefined}
-          onPress={() => (isSheet ? setSheetPage("status") : openSub1Now("status"))}
-          colors={colors}
-        />
         <View style={[styles.separator, { backgroundColor: colors.border }]} />
         <MenuCheckOptionRow
           label="Show background"
@@ -895,7 +835,6 @@ export function DisplayPreferencesPopover({
       show: "Show",
       checks: "Checks",
       projects: "Project",
-      status: "Status",
     };
 
     return (

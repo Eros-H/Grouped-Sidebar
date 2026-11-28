@@ -31,7 +31,6 @@ import {
   type ChecksDisplay,
   type SidebarConfig,
   type SidebarDeviceState,
-  type StatusFilter,
   type TitleSource,
   type TrailingDisplay,
 } from "../shared/settings";
@@ -110,29 +109,6 @@ function extractPrInfo(raw: unknown): WorkspacePrInfo | null {
       : "none";
 
   return { number: pr.number, url: pr.url, state, checksStatus };
-}
-
-function matchesStatusFilter(
-  filter: StatusFilter,
-  indicator: WorkspaceIndicator,
-  pinned: boolean,
-): boolean {
-  switch (filter) {
-    case "all":
-      return true;
-    case "active":
-      return indicator !== "done";
-    case "needs_input":
-      return indicator === "needs_input";
-    case "attention":
-      return indicator === "attention";
-    case "running":
-      return indicator === "running";
-    case "failed":
-      return indicator === "failed";
-    case "pinned":
-      return pinned;
-  }
 }
 
 function ProjectAvatar({
@@ -392,11 +368,6 @@ interface RenameTarget {
   fallbackName: string;
 }
 
-interface ArchiveTarget {
-  workspaceRef: WorkspaceRef;
-  label: string;
-}
-
 interface MoveGroupTarget {
   projectId: string;
   projectName: string;
@@ -419,7 +390,6 @@ function WorkspaceRow({
   theme,
   onOpenMenu,
   onRequestRename,
-  onRequestArchive,
 }: {
   workspaceRef: WorkspaceRef;
   active: boolean;
@@ -436,17 +406,17 @@ function WorkspaceRow({
   theme: PluginSidebarViewProps["theme"];
   onOpenMenu: (menu: ContextMenuState) => void;
   onRequestRename: (target: RenameTarget) => void;
-  onRequestArchive: (target: ArchiveTarget) => void;
 }) {
   const ws = useWorkspace(workspaceRef);
   const paseo = usePaseo();
   const toast = useToast();
   const [hovered, setHovered] = useState(false);
+  const [archivingLocal, setArchivingLocal] = useState(false);
 
   if (!ws || (!showBackground && ws.background)) return null;
 
   const colors = theme.colors;
-  const isArchiving = Boolean(ws.archivingAt);
+  const isArchiving = archivingLocal || Boolean(ws.archivingAt);
   const label =
     titleSource === "branch"
       ? ws.branch?.trim() || ws.title?.trim() || ws.name
@@ -464,17 +434,59 @@ function WorkspaceRow({
   );
   const rowBg = active ? colors.surface2 : hovered ? colors.surface1 : colors.surface0;
 
+  const archiveDirectly = () => {
+    if (isArchiving) return;
+    setArchivingLocal(true);
+    void paseo.workspaces
+      .ref(workspaceRef)
+      .archive()
+      .catch((err) => {
+        setArchivingLocal(false);
+        toast.error(err instanceof Error ? err.message : String(err));
+      });
+  };
+
+  // Matches Paseo's `SidebarWorkspaceMenuItems` (`sidebar-workspace-menu.tsx`)
   const buildMenuItems = (): ContextMenuItem[] => {
-    const items: ContextMenuItem[] = [
+    const items: ContextMenuItem[] = [];
+
+    if (ws.directory) {
+      items.push({
+        id: "copy-path",
+        label: "Copy path",
+        icon: "Copy",
+        onPress: () => {
+          void copyText(ws.directory).catch(() => toast.error("Could not copy path"));
+        },
+      });
+    }
+
+    if (ws.branch) {
+      items.push({
+        id: "copy-branch",
+        label: "Copy branch name",
+        icon: "Copy",
+        onPress: () => {
+          void copyText(ws.branch!).catch(() => toast.error("Could not copy branch"));
+        },
+      });
+    }
+
+    items.push(
       {
-        id: "open",
-        label: "Open workspace",
-        icon: "FolderOpen",
-        onPress: () => navigation.openWorkspace(workspaceRef),
+        id: "rename",
+        label: "Rename",
+        icon: "Pencil",
+        onPress: () =>
+          onRequestRename({
+            workspaceRef,
+            currentTitle: ws.title ?? "",
+            fallbackName: ws.branch ?? ws.name,
+          }),
       },
       {
         id: "pin",
-        label: ws.pinnedAt ? "Unpin" : "Pin to top",
+        label: ws.pinnedAt ? "Unpin" : "Pin",
         icon: ws.pinnedAt ? "PinOff" : "Pin",
         onPress: () => {
           void paseo.workspaces
@@ -484,64 +496,14 @@ function WorkspaceRow({
         },
       },
       {
-        id: "rename",
-        label: "Rename…",
-        icon: "Pencil",
-        onPress: () =>
-          onRequestRename({
-            workspaceRef,
-            currentTitle: ws.title ?? "",
-            fallbackName: ws.branch ?? ws.name,
-          }),
-      },
-    ];
-
-    if (pr) {
-      items.push({
-        id: "open-pr",
-        label: `Open PR #${pr.number}`,
-        icon: "ExternalLink",
+        id: "archive",
+        label: "Archive",
+        icon: "Archive",
+        danger: true,
         separatorBefore: true,
-        onPress: () => void openExternalUrl(pr.url),
-      });
-    }
-
-    if (ws.branch) {
-      items.push({
-        id: "copy-branch",
-        label: "Copy branch name",
-        icon: "GitBranch",
-        separatorBefore: !pr,
-        onPress: () => {
-          void copyText(ws.branch!)
-            .then(() => toast.show(`Copied ${ws.branch}`, { variant: "info" }))
-            .catch(() => toast.error("Could not copy branch"));
-        },
-      });
-    }
-
-    if (ws.directory) {
-      items.push({
-        id: "copy-path",
-        label: "Copy path",
-        icon: "Copy",
-        separatorBefore: !pr && !ws.branch,
-        onPress: () => {
-          void copyText(ws.directory)
-            .then(() => toast.show("Copied workspace path", { variant: "info" }))
-            .catch(() => toast.error("Could not copy path"));
-        },
-      });
-    }
-
-    items.push({
-      id: "archive",
-      label: "Archive workspace…",
-      icon: "Archive",
-      danger: true,
-      separatorBefore: true,
-      onPress: () => onRequestArchive({ workspaceRef, label }),
-    });
+        onPress: archiveDirectly,
+      },
+    );
 
     return items;
   };
@@ -650,7 +612,7 @@ function WorkspaceRow({
                 colors={colors}
                 onPress={(e) => {
                   e.stopPropagation?.();
-                  onRequestArchive({ workspaceRef, label });
+                  archiveDirectly();
                 }}
               />
               <ActionIconButton
@@ -707,9 +669,7 @@ function ProjectSection({
   onToggleCollapse,
   onOpenMenu,
   onRequestMoveGroup,
-  onHideProject,
   onRequestRename,
-  onRequestArchive,
   activeWorkspaceKey,
   navigation,
   theme,
@@ -742,9 +702,7 @@ function ProjectSection({
   onToggleCollapse: () => void;
   onOpenMenu: (menu: ContextMenuState) => void;
   onRequestMoveGroup: (target: MoveGroupTarget) => void;
-  onHideProject: (projectId: string) => void;
   onRequestRename: (target: RenameTarget) => void;
-  onRequestArchive: (target: ArchiveTarget) => void;
   activeWorkspaceKey: string | null;
   navigation: PluginSidebarViewProps["navigation"];
   theme: PluginSidebarViewProps["theme"];
@@ -781,64 +739,50 @@ function ProjectSection({
           navigation.openProject(projectRef);
         },
       },
-      {
-        id: "toggle",
-        label: collapsed ? "Expand project" : "Collapse project",
-        icon: collapsed ? "ChevronDown" : "ChevronRight",
-        onPress: onToggleCollapse,
-      },
-      {
-        id: "move",
-        label: "Move to company…",
-        icon: "FolderInput",
-        separatorBefore: true,
-        onPress: () =>
-          onRequestMoveGroup({
-            projectId,
-            projectName: shortName,
-            currentGroup: groupName,
-          }),
-      },
     ];
-
-    if (canMoveUp) {
-      items.push({
-        id: "move-up",
-        label: "Move up",
-        icon: "ArrowUp",
-        onPress: () => onMoveProjectStep(groupName, projectId, -1),
-      });
-    }
-    if (canMoveDown) {
-      items.push({
-        id: "move-down",
-        label: "Move down",
-        icon: "ArrowDown",
-        onPress: () => onMoveProjectStep(groupName, projectId, 1),
-      });
-    }
 
     if (rootPath) {
       items.push({
         id: "copy-project-path",
         label: "Copy path",
         icon: "Copy",
-        separatorBefore: true,
         onPress: () => {
-          void copyText(rootPath)
-            .then(() => toast.show("Copied project path", { variant: "info" }))
-            .catch(() => toast.error("Could not copy path"));
+          void copyText(rootPath).catch(() => toast.error("Could not copy path"));
         },
       });
     }
 
     items.push({
-      id: "hide",
-      label: "Hide project from sidebar",
-      icon: "EyeOff",
-      separatorBefore: !rootPath,
-      onPress: () => onHideProject(projectId),
+      id: "move",
+      label: "Move to company…",
+      icon: "FolderInput",
+      separatorBefore: true,
+      onPress: () =>
+        onRequestMoveGroup({
+          projectId,
+          projectName: shortName,
+          currentGroup: groupName,
+        }),
     });
+
+    if (isTouch) {
+      if (canMoveUp) {
+        items.push({
+          id: "move-up",
+          label: "Move up",
+          icon: "ArrowUp",
+          onPress: () => onMoveProjectStep(groupName, projectId, -1),
+        });
+      }
+      if (canMoveDown) {
+        items.push({
+          id: "move-down",
+          label: "Move down",
+          icon: "ArrowDown",
+          onPress: () => onMoveProjectStep(groupName, projectId, 1),
+        });
+      }
+    }
 
     onOpenMenu({ title: shortName, x, y, items });
   };
@@ -966,7 +910,6 @@ function ProjectSection({
                 theme={theme}
                 onOpenMenu={onOpenMenu}
                 onRequestRename={onRequestRename}
-                onRequestArchive={onRequestArchive}
               />
             ))}
           </View>
@@ -1272,8 +1215,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   const projectRefs = useProjects({ orderBy: "displayName" });
   const workspaceRefs = useWorkspaces({ orderBy: ["lastPromptAt", "desc"] });
 
-  const [filterText, setFilterText] = useState("");
-  const [showSearch, setShowSearch] = useState(false);
   const [displayMenuAnchor, setDisplayMenuAnchor] = useState<AnchorRect | null>(null);
   const displayTriggerRef = useRef<View | null>(null);
   const [iconsByProjectId, setIconsByProjectId] = useState<Record<string, string>>({});
@@ -1282,7 +1223,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [renameInput, setRenameInput] = useState("");
-  const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
   const [moveTarget, setMoveTarget] = useState<MoveGroupTarget | null>(null);
   const [customGroupInput, setCustomGroupInput] = useState("");
 
@@ -1512,15 +1452,9 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     };
   }, [iconSignature, readIcons]);
 
-  const query = filterText.trim().toLowerCase();
-  const statusFilter = deviceState.statusFilter;
   const sortBy = deviceState.sortBy;
 
-  const hasActiveFilters =
-    statusFilter !== "all" ||
-    filteredProjects.size > 0 ||
-    hiddenProjects.size > 0 ||
-    query.length > 0;
+  const hasActiveFilters = filteredProjects.size > 0 || hiddenProjects.size > 0;
 
   const allKnownGroups = useMemo(() => {
     const set = new Set<string>(config.groupOrder);
@@ -1562,9 +1496,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
         if (hiddenProjects.has(proj.id)) return false;
         if (filteredProjects.size > 0 && !filteredProjects.has(proj.id)) return false;
       }
-      if (!matchesStatusFilter(statusFilter, m.indicator, m.pinned)) return false;
-      if (!query) return true;
-      return m.searchable.includes(query);
+      return true;
     });
     return sortWorkspaceRefs(list);
   }, [
@@ -1574,8 +1506,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     hiddenProjects,
     filteredProjects,
     deviceState.showBackground,
-    statusFilter,
-    query,
     sortWorkspaceRefs,
   ]);
 
@@ -1584,16 +1514,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     for (const ref of workspaceRefs) {
       const m = workspaceMeta[ref.key];
       if (!m || (!deviceState.showBackground && m.background)) continue;
-      if (!matchesStatusFilter(statusFilter, m.indicator, m.pinned)) continue;
-      if (query && !m.searchable.includes(query)) {
-        const proj = projectMeta[m.projectKey];
-        const projMatches =
-          proj &&
-          (proj.shortName.toLowerCase().includes(query) ||
-            proj.displayName.toLowerCase().includes(query) ||
-            proj.group.toLowerCase().includes(query));
-        if (!projMatches) continue;
-      }
       const list = wsByProject.get(m.projectKey) ?? [];
       list.push(ref);
       wsByProject.set(m.projectKey, list);
@@ -1607,18 +1527,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
       if (filteredProjects.size > 0 && !filteredProjects.has(m.id)) continue;
 
       const wsList = sortWorkspaceRefs(wsByProject.get(projectRef.key) ?? []);
-
-      if (statusFilter !== "all" && wsList.length === 0) continue;
-
-      if (query) {
-        const projMatches =
-          m.shortName.toLowerCase().includes(query) ||
-          m.displayName.toLowerCase().includes(query) ||
-          m.group.toLowerCase().includes(query);
-        if (!projMatches && wsList.length === 0) continue;
-      } else if (!config.showEmptyProjects && wsList.length === 0) {
-        continue;
-      }
+      if (!config.showEmptyProjects && wsList.length === 0) continue;
 
       let topIndicator: WorkspaceIndicator = "done";
       let activeCount = 0;
@@ -1677,8 +1586,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     filteredProjects,
     hiddenProjects,
     deviceState.showBackground,
-    statusFilter,
-    query,
     sortWorkspaceRefs,
   ]);
 
@@ -1698,20 +1605,12 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     updateDeviceState({ collapsedProjects: [...next] });
   };
 
-  const hideProject = (projectId: string) => {
-    const next = new Set(hiddenProjects);
-    next.add(projectId);
-    updateDeviceState({ hiddenProjects: [...next], filteredProjects: [] });
-    toast.show("Project hidden (restore from Display → Projects)", { variant: "info" });
-  };
-
   const toggleAllGroups = () => {
     const next = allCollapsed ? [] : groups.map((g) => g.name);
     updateDeviceState({ collapsedGroups: next });
   };
 
   const resetAllFilters = () => {
-    setFilterText("");
     updateDeviceState({
       statusFilter: "all",
       filteredProjects: [],
@@ -1837,19 +1736,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     const nextTitle = resetToDefault ? null : renameInput.trim() || null;
     try {
       await paseo.workspaces.ref(renameTarget.workspaceRef).setTitle(nextTitle);
-      toast.show(nextTitle ? "Workspace renamed" : "Workspace title reset", { variant: "success" });
       setRenameTarget(null);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleConfirmArchive = async () => {
-    if (!archiveTarget) return;
-    try {
-      await paseo.workspaces.ref(archiveTarget.workspaceRef).archive();
-      toast.show(`Archived ${archiveTarget.label}`, { variant: "info" });
-      setArchiveTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -1861,7 +1748,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     if (!trimmed) return;
     const nextMap = { ...config.projectGroups, [moveTarget.projectId]: trimmed };
     await saveHostConfig({ projectGroups: nextMap });
-    toast.show(`Moved ${moveTarget.projectName} to ${trimmed}`, { variant: "success" });
     setMoveTarget(null);
     setCustomGroupInput("");
   };
@@ -1896,88 +1782,42 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
         {/* Paseo-native Workspaces header bar */}
         <View style={styles.toolbar}>
           <Text style={[styles.toolbarLabel, { color: colors.foregroundMuted }]}>Workspaces</Text>
-          <View style={styles.toolbarActions}>
+          <View ref={displayTriggerRef} style={styles.toolbarActions}>
             <ActionIconButton
-              icon="Search"
+              icon="Settings2"
               size={PASEO_ICON_SIZE.sm}
-              tooltip="Search sidebar"
-              active={showSearch || Boolean(query)}
+              tooltip="Display options"
+              active={Boolean(displayMenuAnchor) || hasActiveFilters}
+              badgeDotColor={hasActiveFilters && !displayMenuAnchor ? colors.accent : undefined}
               padding={5}
               colors={colors}
-              onPress={() => {
-                setShowSearch((v) => !v);
-                if (showSearch) setFilterText("");
+              onPress={(e) => {
+                const node = displayTriggerRef.current as unknown as {
+                  getBoundingClientRect?: () => AnchorRect;
+                } | null;
+                const rect = node?.getBoundingClientRect?.();
+                if (rect) {
+                  setDisplayMenuAnchor({
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                    bottom: rect.bottom,
+                  });
+                  return;
+                }
+                const ev = e.nativeEvent as {
+                  clientX?: number;
+                  clientY?: number;
+                  pageX?: number;
+                  pageY?: number;
+                };
+                const x = ev.clientX ?? ev.pageX ?? 240;
+                const y = ev.clientY ?? ev.pageY ?? 72;
+                setDisplayMenuAnchor({ left: x - 24, right: x, top: y - 24, bottom: y });
               }}
             />
-            <ActionIconButton
-              icon={allCollapsed ? "ChevronsDownUp" : "ChevronsUpDown"}
-              size={PASEO_ICON_SIZE.sm}
-              tooltip={allCollapsed ? "Expand all companies" : "Collapse all companies"}
-              padding={5}
-              colors={colors}
-              onPress={toggleAllGroups}
-            />
-            <View ref={displayTriggerRef}>
-              <ActionIconButton
-                icon="Settings2"
-                size={PASEO_ICON_SIZE.sm}
-                tooltip="Display options"
-                active={Boolean(displayMenuAnchor) || hasActiveFilters}
-                badgeDotColor={hasActiveFilters && !displayMenuAnchor ? colors.accent : undefined}
-                padding={5}
-                colors={colors}
-                onPress={(e) => {
-                  const node = displayTriggerRef.current as unknown as {
-                    getBoundingClientRect?: () => AnchorRect;
-                  } | null;
-                  const rect = node?.getBoundingClientRect?.();
-                  if (rect) {
-                    setDisplayMenuAnchor({
-                      left: rect.left,
-                      right: rect.right,
-                      top: rect.top,
-                      bottom: rect.bottom,
-                    });
-                    return;
-                  }
-                  const ev = e.nativeEvent as {
-                    clientX?: number;
-                    clientY?: number;
-                    pageX?: number;
-                    pageY?: number;
-                  };
-                  const x = ev.clientX ?? ev.pageX ?? 240;
-                  const y = ev.clientY ?? ev.pageY ?? 72;
-                  setDisplayMenuAnchor({ left: x - 24, right: x, top: y - 24, bottom: y });
-                }}
-              />
-            </View>
           </View>
         </View>
-
-        {showSearch ? (
-          <View
-            style={[
-              styles.searchBox,
-              { backgroundColor: colors.surface0, borderColor: colors.border },
-            ]}
-          >
-            <Icon name="Search" size={PASEO_ICON_SIZE.xs} color={colors.foregroundMuted} />
-            <TextInput
-              value={filterText}
-              onChangeText={setFilterText}
-              placeholder="Filter company, project, branch…"
-              placeholderTextColor={colors.foregroundMuted}
-              style={[styles.searchInput, { color: colors.foreground }]}
-              autoFocus
-            />
-            {filterText ? (
-              <Pressable onPress={() => setFilterText("")} hitSlop={6}>
-                <Icon name="X" size={PASEO_ICON_SIZE.xs} color={colors.foregroundMuted} />
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
 
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
           {pinnedWorkspaceRefs.length > 0 ? (
@@ -2012,7 +1852,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                         setRenameTarget(t);
                         setRenameInput(t.currentTitle);
                       }}
-                      onRequestArchive={setArchiveTarget}
                     />
                   ))
                 : null}
@@ -2020,8 +1859,9 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
           ) : null}
 
           {groups.map((group, groupIdx) => {
-            const isCollapsed = !query && statusFilter === "all" && collapsedGroups.has(group.name);
+            const isCollapsed = collapsedGroups.has(group.name);
             const hasAttention = group.topIndicator !== "done";
+            const isTouch = layout.compact || Platform.OS !== "web";
 
             const openGroupMenu = (x: number, y: number) => {
               const items: ContextMenuItem[] = [
@@ -2031,32 +1871,33 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                   icon: isCollapsed ? "ChevronDown" : "ChevronRight",
                   onPress: () => toggleGroup(group.name),
                 },
+                {
+                  id: "toggle-all",
+                  label: allCollapsed ? "Expand all" : "Collapse all",
+                  icon: allCollapsed ? "ChevronsDownUp" : "ChevronsUpDown",
+                  onPress: toggleAllGroups,
+                },
               ];
-              if (groupIdx > 0) {
-                items.push({
-                  id: "move-group-up",
-                  label: "Move company up",
-                  icon: "ArrowUp",
-                  separatorBefore: true,
-                  onPress: () => handleMoveGroupStep(group.name, -1),
-                });
+              if (isTouch) {
+                if (groupIdx > 0) {
+                  items.push({
+                    id: "move-group-up",
+                    label: "Move company up",
+                    icon: "ArrowUp",
+                    separatorBefore: true,
+                    onPress: () => handleMoveGroupStep(group.name, -1),
+                  });
+                }
+                if (groupIdx < groups.length - 1) {
+                  items.push({
+                    id: "move-group-down",
+                    label: "Move company down",
+                    icon: "ArrowDown",
+                    separatorBefore: groupIdx === 0,
+                    onPress: () => handleMoveGroupStep(group.name, 1),
+                  });
+                }
               }
-              if (groupIdx < groups.length - 1) {
-                items.push({
-                  id: "move-group-down",
-                  label: "Move company down",
-                  icon: "ArrowDown",
-                  separatorBefore: groupIdx === 0,
-                  onPress: () => handleMoveGroupStep(group.name, 1),
-                });
-              }
-              items.push({
-                id: "toggle-all",
-                label: allCollapsed ? "Expand all" : "Collapse all",
-                icon: allCollapsed ? "ChevronsDownUp" : "ChevronsUpDown",
-                separatorBefore: true,
-                onPress: toggleAllGroups,
-              });
               setContextMenu({ title: group.name, x, y, items });
             };
 
@@ -2106,7 +1947,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                         checksDisplay={deviceState.checksDisplay}
                         trailing={effectiveTrailing}
                         showBackground={deviceState.showBackground}
-                        collapsed={!query && statusFilter === "all" && collapsedProjects.has(proj.id)}
+                        collapsed={collapsedProjects.has(proj.id)}
                         selected={selectedProjectKey === proj.projectRef.key && !activeWorkspaceKey}
                         onSelectProject={() => setSelectedProjectKey(proj.projectRef.key)}
                         compact={layout.compact}
@@ -2120,12 +1961,10 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                           setMoveTarget(t);
                           setCustomGroupInput("");
                         }}
-                        onHideProject={hideProject}
                         onRequestRename={(t) => {
                           setRenameTarget(t);
                           setRenameInput(t.currentTitle);
                         }}
-                        onRequestArchive={setArchiveTarget}
                         activeWorkspaceKey={activeWorkspaceKey}
                         navigation={navigation}
                         theme={theme}
@@ -2162,7 +2001,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
           deviceState={deviceState}
           projects={filterableProjects}
           onUpdateDevice={updateDeviceState}
-          onUpdateConfig={(patch) => void saveHostConfig(patch)}
           onResetFilters={resetAllFilters}
           hasActiveFilters={hasActiveFilters}
           theme={theme}
@@ -2216,38 +2054,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                   style={[styles.modalBtn, { backgroundColor: colors.foreground }]}
                 >
                   <Text style={[styles.modalBtnText, { color: colors.surface0 }]}>Save</Text>
-                </Pressable>
-              </View>
-            </View>
-          </Modal.Content>
-        </Modal>
-
-        <Modal
-          title="Archive workspace"
-          open={Boolean(archiveTarget)}
-          onOpenChange={(open) => !open && setArchiveTarget(null)}
-        >
-          <Modal.Content>
-            <View style={styles.modalBody}>
-              <Text style={[styles.modalText, { color: colors.foreground }]}>
-                Archive "{archiveTarget?.label}"? Its local branch is kept; any active agents in it
-                will be archived.
-              </Text>
-              <View style={styles.modalActions}>
-                <Pressable
-                  onPress={() => setArchiveTarget(null)}
-                  style={[
-                    styles.modalBtn,
-                    { backgroundColor: colors.surface2, borderColor: colors.border, borderWidth: 1 },
-                  ]}
-                >
-                  <Text style={[styles.modalBtnText, { color: colors.foreground }]}>Cancel</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => void handleConfirmArchive()}
-                  style={[styles.modalBtn, { backgroundColor: colors.statusDanger }]}
-                >
-                  <Text style={[styles.modalBtnText, { color: "#ffffff" }]}>Archive</Text>
                 </Pressable>
               </View>
             </View>
