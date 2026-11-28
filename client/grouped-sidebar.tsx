@@ -36,6 +36,7 @@ import {
   type ContextMenuState,
 } from "./context-menu";
 import { DisplayPreferencesPopover, type FilterableProject } from "./display-menu";
+import { ActionIconButton, TooltipProvider } from "./tooltip";
 
 const AVATAR_COLORS = [
   "#5b6b8a",
@@ -107,6 +108,12 @@ function indicatorColor(
   indicator: WorkspaceIndicator,
   colors: PluginSidebarViewProps["theme"]["colors"],
 ): string {
+  // Matches Paseo's `packages/app/src/utils/status-dot-color.ts`:
+  // - needs_input: amber/warning (`CircleAlert`)
+  // - failed: danger/red
+  // - running: accent/blue
+  // - attention (finished / unread): success/green
+  // - done (idle / read): muted gray
   switch (indicator) {
     case "needs_input":
       return colors.statusWarning;
@@ -115,7 +122,7 @@ function indicatorColor(
     case "running":
       return colors.accent;
     case "attention":
-      return colors.statusWarning;
+      return colors.statusSuccess;
     default:
       return colors.foregroundMuted;
   }
@@ -132,7 +139,9 @@ function matchesStatusFilter(
     case "active":
       return indicator !== "done";
     case "needs_input":
-      return indicator === "needs_input" || indicator === "attention";
+      return indicator === "needs_input";
+    case "attention":
+      return indicator === "attention";
     case "running":
       return indicator === "running";
     case "failed":
@@ -464,29 +473,34 @@ function WorkspaceRow({
         <View style={styles.workspaceRight}>
           {hovered ? (
             <>
-              <Pressable
-                accessibilityLabel={`Archive ${label}`}
-                hitSlop={4}
+              <ActionIconButton
+                icon="Archive"
+                size={13}
+                tooltip="Archive workspace"
+                padding={3}
+                colors={colors}
                 onPress={(e) => {
                   e.stopPropagation?.();
                   onRequestArchive({ workspaceRef, label });
                 }}
-                style={({ pressed }) => [styles.rowIconBtn, pressed && { opacity: 0.6 }]}
-              >
-                <Icon name="Archive" size={13} color={colors.foregroundMuted} />
-              </Pressable>
-              <Pressable
-                accessibilityLabel={`More actions for ${label}`}
-                hitSlop={4}
+              />
+              <ActionIconButton
+                icon="MoreVertical"
+                size={13}
+                tooltip="More options"
+                padding={3}
+                colors={colors}
                 onPress={(e) => {
                   e.stopPropagation?.();
-                  const ev = e.nativeEvent as { pageX?: number; pageY?: number };
-                  openContextAt(ev.pageX ?? 180, ev.pageY ?? 180);
+                  const ev = e.nativeEvent as {
+                    clientX?: number;
+                    clientY?: number;
+                    pageX?: number;
+                    pageY?: number;
+                  };
+                  openContextAt(ev.clientX ?? ev.pageX ?? 180, ev.clientY ?? ev.pageY ?? 180);
                 }}
-                style={({ pressed }) => [styles.rowIconBtn, pressed && { opacity: 0.6 }]}
-              >
-                <Icon name="MoreVertical" size={13} color={colors.foregroundMuted} />
-              </Pressable>
+              />
             </>
           ) : (
             <>
@@ -643,29 +657,34 @@ function ProjectSection({
           </View>
           {hovered || isTouch ? (
             <View style={styles.projectHeaderActions}>
-              <Pressable
-                accessibilityLabel={`New workspace in ${shortName}`}
-                hitSlop={4}
+              <ActionIconButton
+                icon="Plus"
+                size={14}
+                tooltip="New workspace"
+                padding={3}
+                colors={colors}
                 onPress={(e) => {
                   e.stopPropagation?.();
                   navigation.openProject(projectRef);
                 }}
-                style={({ pressed }) => [styles.rowIconBtn, pressed && { opacity: 0.6 }]}
-              >
-                <Icon name="Plus" size={14} color={colors.foregroundMuted} />
-              </Pressable>
-              <Pressable
-                accessibilityLabel={`Project options for ${shortName}`}
-                hitSlop={4}
+              />
+              <ActionIconButton
+                icon="MoreVertical"
+                size={13}
+                tooltip="Project options"
+                padding={3}
+                colors={colors}
                 onPress={(e) => {
                   e.stopPropagation?.();
-                  const ev = e.nativeEvent as { pageX?: number; pageY?: number };
-                  openProjectMenu(ev.pageX ?? 180, ev.pageY ?? 180);
+                  const ev = e.nativeEvent as {
+                    clientX?: number;
+                    clientY?: number;
+                    pageX?: number;
+                    pageY?: number;
+                  };
+                  openProjectMenu(ev.clientX ?? ev.pageX ?? 180, ev.clientY ?? ev.pageY ?? 180);
                 }}
-                style={({ pressed }) => [styles.rowIconBtn, pressed && { opacity: 0.6 }]}
-              >
-                <Icon name="MoreVertical" size={13} color={colors.foregroundMuted} />
-              </Pressable>
+              />
             </View>
           ) : null}
         </Pressable>
@@ -1236,12 +1255,26 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     const list = workspaceRefs.filter((ref) => {
       const m = workspaceMeta[ref.key];
       if (!m || m.background || !m.pinned) return false;
+      const proj = projectMeta[m.projectKey];
+      if (proj) {
+        if (hiddenProjects.has(proj.id)) return false;
+        if (filteredProjects.size > 0 && !filteredProjects.has(proj.id)) return false;
+      }
       if (!matchesStatusFilter(statusFilter, m.indicator, m.pinned)) return false;
       if (!query) return true;
       return m.searchable.includes(query);
     });
     return sortWorkspaceRefs(list);
-  }, [workspaceRefs, workspaceMeta, statusFilter, query, sortWorkspaceRefs]);
+  }, [
+    workspaceRefs,
+    workspaceMeta,
+    projectMeta,
+    hiddenProjects,
+    filteredProjects,
+    statusFilter,
+    query,
+    sortWorkspaceRefs,
+  ]);
 
   const groups = useMemo(() => {
     const wsByProject = new Map<string, WorkspaceRef[]>();
@@ -1419,84 +1452,71 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   const activeWorkspaceKey = active.workspace?.key ?? null;
 
   return (
-    <View style={styles.root}>
-      {projectRefs.map((ref) => (
-        <ProjectCollector
-          key={`pc:${ref.key}`}
-          projectRef={ref}
-          config={config}
-          onResolve={onProjectResolve}
-        />
-      ))}
-      {workspaceRefs.map((ref) => (
-        <WorkspaceCollector
-          key={`wc:${ref.key}`}
-          workspaceRef={ref}
-          onResolve={onWorkspaceResolve}
-        />
-      ))}
+    <TooltipProvider theme={theme}>
+      <View style={styles.root}>
+        {projectRefs.map((ref) => (
+          <ProjectCollector
+            key={`pc:${ref.key}`}
+            projectRef={ref}
+            config={config}
+            onResolve={onProjectResolve}
+          />
+        ))}
+        {workspaceRefs.map((ref) => (
+          <WorkspaceCollector
+            key={`wc:${ref.key}`}
+            workspaceRef={ref}
+            onResolve={onWorkspaceResolve}
+          />
+        ))}
 
-      {/* Paseo-native Workspaces header bar */}
-      <View style={styles.toolbar}>
-        <Text style={[styles.toolbarLabel, { color: colors.foregroundMuted }]}>Workspaces</Text>
-        <View style={styles.toolbarActions}>
-          <Pressable
-            accessibilityLabel="Search sidebar"
-            hitSlop={6}
-            onPress={() => {
-              setShowSearch((v) => !v);
-              if (showSearch) setFilterText("");
-            }}
-            style={({ pressed }) => [
-              styles.toolbarBtn,
-              showSearch && { backgroundColor: colors.surface2 },
-              pressed && { opacity: 0.6 },
-            ]}
-          >
-            <Icon
-              name="Search"
+        {/* Paseo-native Workspaces header bar */}
+        <View style={styles.toolbar}>
+          <Text style={[styles.toolbarLabel, { color: colors.foregroundMuted }]}>Workspaces</Text>
+          <View style={styles.toolbarActions}>
+            <ActionIconButton
+              icon="Search"
               size={14}
-              color={showSearch || query ? colors.foreground : colors.foregroundMuted}
+              tooltip="Search sidebar"
+              active={showSearch || Boolean(query)}
+              padding={5}
+              colors={colors}
+              onPress={() => {
+                setShowSearch((v) => !v);
+                if (showSearch) setFilterText("");
+              }}
             />
-          </Pressable>
-          <Pressable
-            accessibilityLabel={allCollapsed ? "Expand all companies" : "Collapse all companies"}
-            hitSlop={6}
-            onPress={toggleAllGroups}
-            style={({ pressed }) => [styles.toolbarBtn, pressed && { opacity: 0.6 }]}
-          >
-            <Icon
-              name={allCollapsed ? "ChevronsDownUp" : "ChevronsUpDown"}
+            <ActionIconButton
+              icon={allCollapsed ? "ChevronsDownUp" : "ChevronsUpDown"}
               size={14}
-              color={colors.foregroundMuted}
+              tooltip={allCollapsed ? "Expand all companies" : "Collapse all companies"}
+              padding={5}
+              colors={colors}
+              onPress={toggleAllGroups}
             />
-          </Pressable>
-          <Pressable
-            accessibilityLabel="Display options and filters"
-            hitSlop={6}
-            onPress={(e) => {
-              const ev = e.nativeEvent as { pageX?: number; pageY?: number };
-              setDisplayMenuAnchor({ x: ev.pageX ?? 240, y: ev.pageY ?? 72 });
-            }}
-            style={({ pressed }) => [
-              styles.toolbarBtn,
-              displayMenuAnchor && { backgroundColor: colors.surface2 },
-              pressed && { opacity: 0.6 },
-            ]}
-          >
-            <View>
-              <Icon
-                name="Settings2"
-                size={14}
-                color={displayMenuAnchor || hasActiveFilters ? colors.foreground : colors.foregroundMuted}
-              />
-              {hasActiveFilters && !displayMenuAnchor ? (
-                <View style={[styles.filterBadgeDot, { backgroundColor: colors.accent }]} />
-              ) : null}
-            </View>
-          </Pressable>
+            <ActionIconButton
+              icon="Settings2"
+              size={14}
+              tooltip="Display options"
+              active={Boolean(displayMenuAnchor) || hasActiveFilters}
+              badgeDotColor={hasActiveFilters && !displayMenuAnchor ? colors.accent : undefined}
+              padding={5}
+              colors={colors}
+              onPress={(e) => {
+                const ev = e.nativeEvent as {
+                  clientX?: number;
+                  clientY?: number;
+                  pageX?: number;
+                  pageY?: number;
+                };
+                setDisplayMenuAnchor({
+                  x: ev.clientX ?? ev.pageX ?? 240,
+                  y: ev.clientY ?? ev.pageY ?? 72,
+                });
+              }}
+            />
+          </View>
         </View>
-      </View>
 
       {showSearch ? (
         <View
@@ -1828,7 +1848,8 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
           </View>
         </Modal.Content>
       </Modal>
-    </View>
+      </View>
+    </TooltipProvider>
   );
 }
 

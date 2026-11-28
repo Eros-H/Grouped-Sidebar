@@ -43,6 +43,7 @@ export const StatusFilterSchema = z.enum([
   "all",
   "active",
   "needs_input",
+  "attention",
   "running",
   "failed",
   "pinned",

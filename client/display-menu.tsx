@@ -1,11 +1,13 @@
 /**
  * Floating multi-page Display & Filter popover matching Paseo's native
- * `SidebarDisplayPreferencesMenu` (`packages/app/src/components/sidebar/display-preferences/menu.tsx`).
+ * `SidebarDisplayPreferencesMenu` (`packages/app/src/components/sidebar/display-preferences/menu.tsx`),
+ * extended with Company + Project visibility checkboxes.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Image, Modal as RNModal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { compareGroups } from "../shared/grouping";
 import type {
   ChecksDisplay,
   SidebarConfig,
@@ -24,7 +26,7 @@ export interface FilterableProject {
   iconUri?: string;
 }
 
-const MENU_WIDTH = 232;
+const MENU_WIDTH = 244;
 const VIEWPORT_PAD = 8;
 
 const SORT_LABELS: Record<SortBy, string> = {
@@ -48,6 +50,7 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
   all: "All",
   active: "Active",
   needs_input: "Needs input",
+  attention: "Unread",
   running: "Running",
   failed: "Failed",
   pinned: "Pinned",
@@ -56,10 +59,12 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
 function MenuHoverRow({
   onPress,
   colors,
+  style,
   children,
 }: {
   onPress: () => void;
   colors: PluginSidebarViewProps["theme"]["colors"];
+  style?: object;
   children: React.ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
@@ -69,6 +74,7 @@ function MenuHoverRow({
         onPress={onPress}
         style={({ pressed }) => [
           styles.menuRow,
+          style,
           (hovered || pressed) && { backgroundColor: colors.surface2 },
         ]}
       >
@@ -137,6 +143,33 @@ function CheckOptionRow({
   );
 }
 
+function CheckboxIndicator({
+  state,
+  colors,
+}: {
+  state: "checked" | "indeterminate" | "unchecked";
+  colors: PluginSidebarViewProps["theme"]["colors"];
+}) {
+  const filled = state !== "unchecked";
+  return (
+    <View
+      style={[
+        styles.checkbox,
+        {
+          borderColor: filled ? colors.foreground : colors.border,
+          backgroundColor: filled ? colors.foreground : "transparent",
+        },
+      ]}
+    >
+      {state === "checked" ? (
+        <Icon name="Check" size={10} color={colors.surface0} />
+      ) : state === "indeterminate" ? (
+        <Icon name="Minus" size={10} color={colors.surface0} />
+      ) : null}
+    </View>
+  );
+}
+
 function PageHeader({
   title,
   onBack,
@@ -146,16 +179,23 @@ function PageHeader({
   onBack: () => void;
   colors: PluginSidebarViewProps["theme"]["colors"];
 }) {
+  const [hovered, setHovered] = useState(false);
   return (
     <View style={[styles.pageHeader, { borderBottomColor: colors.border }]}>
-      <Pressable
-        onPress={onBack}
-        hitSlop={6}
-        style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.6 }]}
-      >
-        <Icon name="ChevronLeft" size={14} color={colors.foregroundMuted} />
-        <Text style={[styles.pageTitle, { color: colors.foreground }]}>{title}</Text>
-      </Pressable>
+      <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+        <Pressable
+          onPress={onBack}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.backBtn,
+            hovered && { opacity: 0.85 },
+            pressed && { opacity: 0.6 },
+          ]}
+        >
+          <Icon name="ChevronLeft" size={14} color={colors.foregroundMuted} />
+          <Text style={[styles.pageTitle, { color: colors.foreground }]}>{title}</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -213,23 +253,75 @@ export function DisplayPreferencesPopover({
     };
   }, [open, compact, onClose]);
 
+  const groupedProjects = useMemo(() => {
+    const byGroup = new Map<string, FilterableProject[]>();
+    for (const p of projects) {
+      const arr = byGroup.get(p.group) ?? [];
+      arr.push(p);
+      byGroup.set(p.group, arr);
+    }
+    return [...byGroup.keys()]
+      .sort((a, b) => compareGroups(a, b, config.groupOrder))
+      .map((group) => ({
+        group,
+        items: (byGroup.get(group) ?? []).sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        ),
+      }));
+  }, [projects, config.groupOrder]);
+
   if (!open) return null;
 
-  const filteredSet = new Set(deviceState.filteredProjects);
-  const hiddenSet = new Set(deviceState.hiddenProjects);
-  const hasProjectFilter = filteredSet.size > 0 || hiddenSet.size > 0;
-
-  const toggleProjectFilter = (projectId: string) => {
-    // Unhide if hidden, otherwise toggle inclusion in filteredProjects
-    if (hiddenSet.has(projectId)) {
-      const nextHidden = [...hiddenSet].filter((id) => id !== projectId);
-      onUpdateDevice({ hiddenProjects: nextHidden });
-      return;
+  // Single unified visibility model: a project is checked/visible iff it is NOT in effectiveHidden.
+  const effectiveHidden = new Set<string>(deviceState.hiddenProjects);
+  if (deviceState.filteredProjects.length > 0) {
+    const allowed = new Set(deviceState.filteredProjects);
+    for (const p of projects) {
+      if (!allowed.has(p.id)) effectiveHidden.add(p.id);
     }
-    const next = new Set(filteredSet);
+  }
+
+  const totalCount = projects.length;
+  const visibleCount = projects.filter((p) => !effectiveHidden.has(p.id)).length;
+  const hasProjectFilter = visibleCount < totalCount;
+  const allProjectsState: "checked" | "indeterminate" | "unchecked" =
+    visibleCount === totalCount
+      ? "checked"
+      : visibleCount === 0
+        ? "unchecked"
+        : "indeterminate";
+
+  const applyHiddenSet = (nextHidden: Set<string>) => {
+    onUpdateDevice({
+      hiddenProjects: [...nextHidden],
+      filteredProjects: [],
+    });
+  };
+
+  const toggleAllProjects = () => {
+    if (visibleCount < totalCount) {
+      applyHiddenSet(new Set());
+    } else {
+      applyHiddenSet(new Set(projects.map((p) => p.id)));
+    }
+  };
+
+  const toggleProjectVisibility = (projectId: string) => {
+    const next = new Set(effectiveHidden);
     if (next.has(projectId)) next.delete(projectId);
     else next.add(projectId);
-    onUpdateDevice({ filteredProjects: [...next] });
+    applyHiddenSet(next);
+  };
+
+  const toggleCompanyVisibility = (companyProjects: readonly FilterableProject[]) => {
+    const next = new Set(effectiveHidden);
+    const anyVisible = companyProjects.some((p) => !next.has(p.id));
+    if (anyVisible) {
+      for (const p of companyProjects) next.add(p.id);
+    } else {
+      for (const p of companyProjects) next.delete(p.id);
+    }
+    applyHiddenSet(next);
   };
 
   const renderContent = () => {
@@ -349,15 +441,17 @@ export function DisplayPreferencesPopover({
       return (
         <View>
           <PageHeader title="Status" onBack={() => setPage("root")} colors={colors} />
-          {(["all", "active", "needs_input", "running", "failed", "pinned"] as const).map((id) => (
-            <CheckOptionRow
-              key={id}
-              label={STATUS_LABELS[id]}
-              selected={deviceState.statusFilter === id}
-              onPress={() => onUpdateDevice({ statusFilter: id })}
-              colors={colors}
-            />
-          ))}
+          {(["all", "active", "needs_input", "attention", "running", "failed", "pinned"] as const).map(
+            (id) => (
+              <CheckOptionRow
+                key={id}
+                label={STATUS_LABELS[id]}
+                selected={deviceState.statusFilter === id}
+                onPress={() => onUpdateDevice({ statusFilter: id })}
+                colors={colors}
+              />
+            ),
+          )}
         </View>
       );
     }
@@ -366,41 +460,105 @@ export function DisplayPreferencesPopover({
       return (
         <View>
           <PageHeader title="Projects" onBack={() => setPage("root")} colors={colors} />
-          <CheckOptionRow
-            label="All projects"
-            selected={!hasProjectFilter}
-            onPress={() => onUpdateDevice({ filteredProjects: [], hiddenProjects: [] })}
-            colors={colors}
-          />
+          <MenuHoverRow onPress={toggleAllProjects} colors={colors}>
+            <View style={styles.rowLeft}>
+              <Text style={[styles.rowLabel, { color: colors.foreground, fontWeight: "500" }]}>
+                All projects
+              </Text>
+            </View>
+            <View style={styles.rowRight}>
+              <Text style={[styles.countHint, { color: colors.foregroundMuted }]}>
+                {visibleCount}/{totalCount}
+              </Text>
+              <CheckboxIndicator state={allProjectsState} colors={colors} />
+            </View>
+          </MenuHoverRow>
           <View style={[styles.separator, { backgroundColor: colors.border }]} />
           <ScrollView style={styles.projectScroll}>
-            {projects.map((p) => {
-              const isHidden = hiddenSet.has(p.id);
-              const isSelected = !isHidden && (filteredSet.size === 0 ? false : filteredSet.has(p.id));
+            {groupedProjects.map(({ group, items }, idx) => {
+              const groupVisible = items.filter((p) => !effectiveHidden.has(p.id)).length;
+              const groupState: "checked" | "indeterminate" | "unchecked" =
+                groupVisible === items.length
+                  ? "checked"
+                  : groupVisible === 0
+                    ? "unchecked"
+                    : "indeterminate";
+
               return (
-                <MenuHoverRow key={p.id} onPress={() => toggleProjectFilter(p.id)} colors={colors}>
-                  <View style={styles.rowLeft}>
-                    {p.iconUri ? (
-                      <Image source={{ uri: p.iconUri }} style={styles.projIcon} resizeMode="contain" />
-                    ) : (
-                      <Icon name="Folder" size={13} color={colors.foregroundMuted} />
-                    )}
-                    <Text
-                      style={[
-                        styles.rowLabel,
-                        { color: isHidden ? colors.foregroundMuted : colors.foreground },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {p.name}
-                    </Text>
-                  </View>
-                  {isSelected ? (
-                    <Icon name="Check" size={14} color={colors.foreground} />
-                  ) : isHidden ? (
-                    <Icon name="EyeOff" size={12} color={colors.foregroundMuted} />
+                <View key={group}>
+                  {idx > 0 ? (
+                    <View style={[styles.groupDivider, { backgroundColor: colors.border }]} />
                   ) : null}
-                </MenuHoverRow>
+                  <MenuHoverRow
+                    onPress={() => toggleCompanyVisibility(items)}
+                    colors={colors}
+                    style={styles.companyFilterRow}
+                  >
+                    <View style={styles.rowLeft}>
+                      <Text
+                        style={[
+                          styles.companyFilterTitle,
+                          {
+                            color:
+                              groupState === "unchecked"
+                                ? colors.foregroundMuted
+                                : colors.foreground,
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {group}
+                      </Text>
+                    </View>
+                    <View style={styles.rowRight}>
+                      <Text style={[styles.countHint, { color: colors.foregroundMuted }]}>
+                        {groupVisible}/{items.length}
+                      </Text>
+                      <CheckboxIndicator state={groupState} colors={colors} />
+                    </View>
+                  </MenuHoverRow>
+
+                  {items.map((p) => {
+                    const isVisible = !effectiveHidden.has(p.id);
+                    return (
+                      <MenuHoverRow
+                        key={p.id}
+                        onPress={() => toggleProjectVisibility(p.id)}
+                        colors={colors}
+                        style={styles.projectFilterRow}
+                      >
+                        <View style={styles.rowLeft}>
+                          {p.iconUri ? (
+                            <Image
+                              source={{ uri: p.iconUri }}
+                              style={[styles.projIcon, !isVisible && { opacity: 0.45 }]}
+                              resizeMode="contain"
+                            />
+                          ) : (
+                            <Icon
+                              name="Folder"
+                              size={13}
+                              color={colors.foregroundMuted}
+                            />
+                          )}
+                          <Text
+                            style={[
+                              styles.rowLabel,
+                              { color: isVisible ? colors.foreground : colors.foregroundMuted },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {p.name}
+                          </Text>
+                        </View>
+                        <CheckboxIndicator
+                          state={isVisible ? "checked" : "unchecked"}
+                          colors={colors}
+                        />
+                      </MenuHoverRow>
+                    );
+                  })}
+                </View>
               );
             })}
           </ScrollView>
@@ -428,6 +586,7 @@ export function DisplayPreferencesPopover({
         {projects.length > 1 ? (
           <SubTriggerRow
             label="Projects"
+            value={hasProjectFilter ? `${visibleCount}/${totalCount}` : undefined}
             indicator={hasProjectFilter}
             onPress={() => setPage("projects")}
             colors={colors}
@@ -475,7 +634,7 @@ export function DisplayPreferencesPopover({
   const rawX = (anchor?.x ?? 220) - MENU_WIDTH + 18;
   const rawY = (anchor?.y ?? 70) + 14;
   const left = Math.max(VIEWPORT_PAD, Math.min(rawX, vw - MENU_WIDTH - VIEWPORT_PAD));
-  const top = Math.max(VIEWPORT_PAD, Math.min(rawY, vh - 340));
+  const top = Math.max(VIEWPORT_PAD, Math.min(rawY, vh - 380));
 
   return (
     <RNModal visible transparent animationType="none" onRequestClose={onClose}>
@@ -538,9 +697,21 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 8,
-    paddingVertical: 7,
+    paddingVertical: 6.5,
     borderRadius: 6,
     gap: 8,
+  },
+  companyFilterRow: {
+    paddingVertical: 6,
+  },
+  companyFilterTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    flexShrink: 1,
+  },
+  projectFilterRow: {
+    paddingLeft: 16,
+    paddingVertical: 5.5,
   },
   rowLeft: {
     flexDirection: "row",
@@ -552,7 +723,7 @@ const styles = StyleSheet.create({
   rowRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
     flexShrink: 0,
   },
   rowLabel: {
@@ -564,6 +735,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
     maxWidth: 96,
   },
+  countHint: {
+    fontSize: 10.5,
+    fontVariant: ["tabular-nums"],
+  },
+  checkbox: {
+    width: 14,
+    height: 14,
+    borderRadius: 3.5,
+    borderWidth: 1.25,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   indicatorDot: {
     width: 6,
     height: 6,
@@ -574,8 +757,14 @@ const styles = StyleSheet.create({
     marginVertical: 4,
     marginHorizontal: 6,
   },
+  groupDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 3,
+    marginHorizontal: 8,
+    opacity: 0.6,
+  },
   projectScroll: {
-    maxHeight: 260,
+    maxHeight: 320,
   },
   projIcon: {
     width: 14,
