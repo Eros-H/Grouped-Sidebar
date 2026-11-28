@@ -42,12 +42,17 @@ import {
   type ContextMenuItem,
   type ContextMenuState,
 } from "./context-menu";
-import { DisplayPreferencesPopover, type FilterableProject } from "./display-menu";
+import {
+  DisplayPreferencesPopover,
+  type AnchorRect,
+  type FilterableProject,
+} from "./display-menu";
 import {
   usePointerSortable,
   type PointerSortableController,
 } from "./drag-reorder";
 import {
+  avatarColorFor,
   getPaseoStatusDotPalette,
   PASEO_FONT_SIZE,
   PASEO_ICON_SIZE,
@@ -59,25 +64,6 @@ import {
 } from "./paseo-tokens";
 import { ProjectIconWithStatusBadge, WorkspaceStatusGlyph } from "./status-ring";
 import { ActionIconButton, TooltipProvider } from "./tooltip";
-
-const AVATAR_COLORS = [
-  "#5b6b8a",
-  "#4c7a6b",
-  "#8a7248",
-  "#7d5a73",
-  "#4b7485",
-  "#6c5e8a",
-  "#855757",
-  "#4e7a78",
-];
-
-function avatarColorFor(name: string): string {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) | 0;
-  }
-  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
-}
 
 const INDICATOR_PRIORITY: Record<WorkspaceIndicator, number> = {
   needs_input: 4,
@@ -1288,7 +1274,8 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
 
   const [filterText, setFilterText] = useState("");
   const [showSearch, setShowSearch] = useState(false);
-  const [displayMenuAnchor, setDisplayMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [displayMenuAnchor, setDisplayMenuAnchor] = useState<AnchorRect | null>(null);
+  const displayTriggerRef = useRef<View | null>(null);
   const [iconsByProjectId, setIconsByProjectId] = useState<Record<string, string>>({});
   const [prByWorkspaceId, setPrByWorkspaceId] = useState<Record<string, WorkspacePrInfo>>({});
 
@@ -1930,27 +1917,41 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
               colors={colors}
               onPress={toggleAllGroups}
             />
-            <ActionIconButton
-              icon="Settings2"
-              size={PASEO_ICON_SIZE.sm}
-              tooltip="Display options"
-              active={Boolean(displayMenuAnchor) || hasActiveFilters}
-              badgeDotColor={hasActiveFilters && !displayMenuAnchor ? colors.accent : undefined}
-              padding={5}
-              colors={colors}
-              onPress={(e) => {
-                const ev = e.nativeEvent as {
-                  clientX?: number;
-                  clientY?: number;
-                  pageX?: number;
-                  pageY?: number;
-                };
-                setDisplayMenuAnchor({
-                  x: ev.clientX ?? ev.pageX ?? 240,
-                  y: ev.clientY ?? ev.pageY ?? 72,
-                });
-              }}
-            />
+            <View ref={displayTriggerRef}>
+              <ActionIconButton
+                icon="Settings2"
+                size={PASEO_ICON_SIZE.sm}
+                tooltip="Display options"
+                active={Boolean(displayMenuAnchor) || hasActiveFilters}
+                badgeDotColor={hasActiveFilters && !displayMenuAnchor ? colors.accent : undefined}
+                padding={5}
+                colors={colors}
+                onPress={(e) => {
+                  const node = displayTriggerRef.current as unknown as {
+                    getBoundingClientRect?: () => AnchorRect;
+                  } | null;
+                  const rect = node?.getBoundingClientRect?.();
+                  if (rect) {
+                    setDisplayMenuAnchor({
+                      left: rect.left,
+                      right: rect.right,
+                      top: rect.top,
+                      bottom: rect.bottom,
+                    });
+                    return;
+                  }
+                  const ev = e.nativeEvent as {
+                    clientX?: number;
+                    clientY?: number;
+                    pageX?: number;
+                    pageY?: number;
+                  };
+                  const x = ev.clientX ?? ev.pageX ?? 240;
+                  const y = ev.clientY ?? ev.pageY ?? 72;
+                  setDisplayMenuAnchor({ left: x - 24, right: x, top: y - 24, bottom: y });
+                }}
+              />
+            </View>
           </View>
         </View>
 

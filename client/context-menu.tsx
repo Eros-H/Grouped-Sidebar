@@ -1,8 +1,24 @@
 import { Fragment, useEffect, useState, type ReactNode, type RefObject } from "react";
-import { Modal as RNModal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import {
+  Modal as RNModal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type ViewStyle,
+} from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
-import { PASEO_FONT_SIZE, PASEO_UI_FONT_FAMILY } from "./paseo-tokens";
+import {
+  PASEO_FONT_SIZE,
+  PASEO_ICON_SIZE,
+  PASEO_MENU_ITEM_HEIGHT,
+  PASEO_RADIUS,
+  PASEO_SPACING,
+  PASEO_TITLE_LINE_HEIGHT,
+  PASEO_UI_FONT_FAMILY,
+} from "./paseo-tokens";
 
 export interface ContextMenuItem {
   readonly id: string;
@@ -30,7 +46,8 @@ interface WebContextEvent {
 
 /**
  * Intercepts right-click on web/Electron so Paseo's custom menu opens instead
- * of the browser's default Copy/Paste/Select All menu.
+ * of the browser's default Copy/Paste/Select All menu, and attaches hover/pointer
+ * listeners cleanly on a `<View>` (matching Paseo's sidebar row wrappers).
  */
 export function ContextMenuArea({
   containerRef,
@@ -77,7 +94,7 @@ export function ContextMenuArea({
 }
 
 const MENU_WIDTH = 220;
-const ROW_ESTIMATE = 34;
+const ROW_ESTIMATE = PASEO_MENU_ITEM_HEIGHT + 2;
 const VIEWPORT_PAD = 8;
 
 function clampPosition(x: number, y: number, count: number): { left: number; top: number } {
@@ -87,7 +104,7 @@ function clampPosition(x: number, y: number, count: number): { left: number; top
       : {};
   const vw = typeof win.innerWidth === "number" ? win.innerWidth : 1200;
   const vh = typeof win.innerHeight === "number" ? win.innerHeight : 800;
-  const estHeight = 32 + count * ROW_ESTIMATE + 16;
+  const estHeight = count * ROW_ESTIMATE + 20;
   return {
     left: Math.max(VIEWPORT_PAD, Math.min(x, vw - MENU_WIDTH - VIEWPORT_PAD)),
     top: Math.max(VIEWPORT_PAD, Math.min(y, vh - estHeight - VIEWPORT_PAD)),
@@ -116,15 +133,17 @@ function ContextMenuRow({
         style={({ pressed }) => [
           styles.menuRow,
           (hovered || pressed) && { backgroundColor: colors.surface2 },
-          item.disabled && { opacity: 0.45 },
+          item.disabled && { opacity: 0.5 },
         ]}
       >
         {item.icon ? (
-          <Icon
-            name={item.icon}
-            size={14}
-            color={item.danger ? colors.statusDanger : colors.foregroundMuted}
-          />
+          <View style={styles.leadingSlot}>
+            <Icon
+              name={item.icon}
+              size={PASEO_ICON_SIZE.sm}
+              color={item.danger ? colors.statusDanger : colors.foregroundMuted}
+            />
+          </View>
         ) : null}
         <Text
           style={[
@@ -174,6 +193,7 @@ export function ContextMenuHost({
 
   if (!menu) return null;
 
+  // Paseo convention (`menu-surface.tsx`): sheets carry a header title; desktop popovers do not.
   if (compact || Platform.OS !== "web") {
     return (
       <Modal title={menu.title} open={true} onOpenChange={(open) => !open && onClose()}>
@@ -193,15 +213,17 @@ export function ContextMenuHost({
                   style={({ pressed }) => [
                     styles.sheetItem,
                     pressed && { backgroundColor: colors.surface2 },
-                    item.disabled && { opacity: 0.45 },
+                    item.disabled && { opacity: 0.5 },
                   ]}
                 >
                   {item.icon ? (
-                    <Icon
-                      name={item.icon}
-                      size={16}
-                      color={item.danger ? colors.statusDanger : colors.foregroundMuted}
-                    />
+                    <View style={styles.leadingSlot}>
+                      <Icon
+                        name={item.icon}
+                        size={PASEO_ICON_SIZE.md}
+                        color={item.danger ? colors.statusDanger : colors.foregroundMuted}
+                      />
+                    </View>
                   ) : null}
                   <Text
                     style={[
@@ -247,9 +269,6 @@ export function ContextMenuHost({
             },
           ]}
         >
-          <Text style={[styles.popoverTitle, { color: colors.foregroundMuted }]} numberOfLines={1}>
-            {menu.title}
-          </Text>
           {menu.items.map((item) => (
             <Fragment key={item.id}>
               {item.separatorBefore ? (
@@ -269,47 +288,51 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "transparent",
   },
+  // Exact Paseo `MenuSurface` tokens (`packages/app/src/components/ui/menu/menu-overlay.tsx`)
   popover: {
     position: "absolute",
     width: MENU_WIDTH,
-    borderRadius: 8,
+    borderRadius: PASEO_RADIUS.lg,
     borderWidth: 1,
-    paddingVertical: 5,
-    paddingHorizontal: 4,
+    paddingVertical: PASEO_SPACING[1],
     shadowColor: "#000000",
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 10,
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 8,
+    overflow: "hidden",
   },
-  popoverTitle: {
-    fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: PASEO_FONT_SIZE.sm,
-    fontWeight: "500",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
+  // Exact Paseo `MenuItem` tokens (`packages/app/src/components/ui/menu/menu-item.tsx`)
   menuRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 5,
+    minHeight: PASEO_MENU_ITEM_HEIGHT,
+    gap: PASEO_SPACING[2],
+    marginHorizontal: PASEO_SPACING[1],
+    paddingHorizontal: PASEO_SPACING[2],
+    paddingVertical: PASEO_SPACING[1],
+    borderRadius: PASEO_RADIUS.md,
+  },
+  leadingSlot: {
+    width: PASEO_ICON_SIZE.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   menuRowText: {
     fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: 13,
+    fontSize: PASEO_FONT_SIZE.base,
+    lineHeight: PASEO_TITLE_LINE_HEIGHT,
     fontWeight: "400",
     flexShrink: 1,
   },
+  // Full-bleed 1px separator matching `menu-item.tsx`
   separator: {
-    height: StyleSheet.hairlineWidth,
-    marginVertical: 4,
-    marginHorizontal: 6,
+    height: 1,
+    marginVertical: PASEO_SPACING[1],
   },
   sheetList: {
-    gap: 4,
+    gap: 2,
   },
   sheetItem: {
     flexDirection: "row",
@@ -317,10 +340,12 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 11,
-    borderRadius: 8,
+    borderRadius: PASEO_RADIUS.lg,
   },
   sheetItemText: {
-    fontSize: 14,
-    fontWeight: "500",
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.base,
+    fontWeight: "400",
+    flexShrink: 1,
   },
 });

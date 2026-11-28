@@ -1,9 +1,10 @@
 /**
- * Floating multi-page Display & Filter popover matching Paseo's native
- * `SidebarDisplayPreferencesMenu` (`packages/app/src/components/sidebar/display-preferences/menu.tsx`),
- * extended with Company + Project visibility checkboxes.
+ * Paseo-matched Display & Filter cascading flyout menu mirroring:
+ * - `packages/app/src/components/ui/menu/menu-surface.tsx` (90ms hover open, 260ms close grace, 5px overlap)
+ * - `packages/app/src/components/ui/menu/menu-item.tsx` (14px base text, 32px item height, 4px inset hover chip, subtle trailing ✓)
+ * - `packages/app/src/components/sidebar/display-preferences/menu.tsx` (root layout + cascading submenus)
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Modal as RNModal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
@@ -16,9 +17,19 @@ import type {
   StatusFilter,
   TitleSource,
 } from "../shared/settings";
-import { PASEO_FONT_SIZE, PASEO_UI_FONT_FAMILY } from "./paseo-tokens";
+import {
+  avatarColorFor,
+  PASEO_FONT_SIZE,
+  PASEO_ICON_SIZE,
+  PASEO_MENU_ITEM_HEIGHT,
+  PASEO_RADIUS,
+  PASEO_SPACING,
+  PASEO_TITLE_LINE_HEIGHT,
+  PASEO_UI_FONT_FAMILY,
+} from "./paseo-tokens";
 
-type MenuPageId = "root" | "sort" | "title" | "show" | "checks" | "projects" | "status";
+type SubPageId = "sort" | "title" | "show" | "checks" | "projects" | "status";
+type SheetPageId = "root" | SubPageId;
 
 export interface FilterableProject {
   id: string;
@@ -27,7 +38,19 @@ export interface FilterableProject {
   iconUri?: string;
 }
 
-const MENU_WIDTH = 244;
+export interface AnchorRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+const ROOT_MENU_WIDTH = 232;
+const SUB_MENU_WIDTH = 224;
+const PROJECT_SUB_WIDTH = 264;
+const SUBMENU_OVERLAP = 5;
+const HOVER_OPEN_DELAY_MS = 90;
+const HOVER_CLOSE_GRACE_MS = 260;
 const VIEWPORT_PAD = 8;
 
 const SORT_LABELS: Record<SortBy, string> = {
@@ -57,26 +80,55 @@ const STATUS_LABELS: Record<StatusFilter, string> = {
   pinned: "Pinned",
 };
 
-function MenuHoverRow({
+interface DomRectLike {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+function MenuItemRow({
+  active = false,
+  muted = false,
   onPress,
+  onPointerEnter,
+  onPointerLeave,
+  rowRef,
   colors,
   style,
   children,
 }: {
+  active?: boolean;
+  muted?: boolean;
   onPress: () => void;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
+  rowRef?: (node: View | null) => void;
   colors: PluginSidebarViewProps["theme"]["colors"];
   style?: object;
   children: React.ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
+
   return (
-    <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+    <View
+      ref={rowRef}
+      onPointerEnter={() => {
+        setHovered(true);
+        onPointerEnter?.();
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        onPointerLeave?.();
+      }}
+    >
       <Pressable
         onPress={onPress}
         style={({ pressed }) => [
-          styles.menuRow,
+          styles.menuItem,
           style,
-          (hovered || pressed) && { backgroundColor: colors.surface2 },
+          (hovered || pressed || active) && { backgroundColor: colors.surface2 },
+          muted && styles.itemMuted,
         ]}
       >
         {children}
@@ -85,93 +137,103 @@ function MenuHoverRow({
   );
 }
 
-function SubTriggerRow({
+function MenuSubTriggerRow({
+  id,
   label,
   value,
   indicator,
+  active,
+  onHoverEnter,
+  onHoverLeave,
   onPress,
+  registerRowRef,
   colors,
 }: {
+  id: SubPageId;
   label: string;
   value?: string;
   indicator?: boolean;
+  active: boolean;
+  onHoverEnter?: (id: SubPageId) => void;
+  onHoverLeave?: () => void;
   onPress: () => void;
+  registerRowRef?: (id: SubPageId, node: View | null) => void;
   colors: PluginSidebarViewProps["theme"]["colors"];
 }) {
   return (
-    <MenuHoverRow onPress={onPress} colors={colors}>
-      <View style={styles.rowLeft}>
-        <Text style={[styles.rowLabel, { color: colors.foreground }]} numberOfLines={1}>
-          {label}
-        </Text>
-        {indicator ? <View style={[styles.indicatorDot, { backgroundColor: colors.accent }]} /> : null}
-      </View>
-      <View style={styles.rowRight}>
+    <MenuItemRow
+      active={active}
+      onPress={onPress}
+      onPointerEnter={onHoverEnter ? () => onHoverEnter(id) : undefined}
+      onPointerLeave={onHoverLeave}
+      rowRef={registerRowRef ? (node) => registerRowRef(id, node) : undefined}
+      colors={colors}
+    >
+      <Text style={[styles.itemText, { color: colors.foreground }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <View style={styles.subTrailing}>
         {value ? (
-          <Text style={[styles.rowValue, { color: colors.foregroundMuted }]} numberOfLines={1}>
+          <Text style={[styles.subValueText, { color: colors.foregroundMuted }]} numberOfLines={1}>
             {value}
           </Text>
         ) : null}
-        <Icon name="ChevronRight" size={13} color={colors.foregroundMuted} />
+        {indicator ? (
+          <View style={[styles.subIndicatorDot, { backgroundColor: colors.accent }]} />
+        ) : null}
+        <Icon name="ChevronRight" size={PASEO_ICON_SIZE.sm} color={colors.foregroundMuted} />
       </View>
-    </MenuHoverRow>
+    </MenuItemRow>
   );
 }
 
-function CheckOptionRow({
+function MenuCheckOptionRow({
   label,
   icon,
   selected,
   onPress,
+  onPointerEnter,
   colors,
 }: {
   label: string;
   icon?: string;
   selected: boolean;
   onPress: () => void;
+  onPointerEnter?: () => void;
   colors: PluginSidebarViewProps["theme"]["colors"];
 }) {
   return (
-    <MenuHoverRow onPress={onPress} colors={colors}>
-      <View style={styles.rowLeft}>
-        {icon ? <Icon name={icon} size={14} color={colors.foregroundMuted} /> : null}
-        <Text style={[styles.rowLabel, { color: colors.foreground }]} numberOfLines={1}>
-          {label}
-        </Text>
+    <MenuItemRow onPress={onPress} onPointerEnter={onPointerEnter} colors={colors}>
+      {icon ? (
+        <View style={styles.leadingSlot}>
+          <Icon name={icon} size={PASEO_ICON_SIZE.sm} color={colors.foregroundMuted} />
+        </View>
+      ) : null}
+      <Text style={[styles.itemText, { color: colors.foreground }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <View style={styles.checkSlot}>
+        {selected ? (
+          <Icon name="Check" size={PASEO_ICON_SIZE.sm} color={colors.foregroundMuted} />
+        ) : null}
       </View>
-      {selected ? <Icon name="Check" size={14} color={colors.foreground} /> : null}
-    </MenuHoverRow>
+    </MenuItemRow>
   );
 }
 
-function CheckboxIndicator({
-  state,
-  colors,
-}: {
-  state: "checked" | "indeterminate" | "unchecked";
-  colors: PluginSidebarViewProps["theme"]["colors"];
-}) {
-  const filled = state !== "unchecked";
+function ProjectMenuAvatar({ name, iconUri }: { name: string; iconUri?: string }) {
+  if (iconUri) {
+    return <Image source={{ uri: iconUri }} style={styles.projIconImg} resizeMode="contain" />;
+  }
+  const initial = (name.trim()[0] ?? "?").toUpperCase();
   return (
-    <View
-      style={[
-        styles.checkbox,
-        {
-          borderColor: filled ? colors.foreground : colors.border,
-          backgroundColor: filled ? colors.foreground : "transparent",
-        },
-      ]}
-    >
-      {state === "checked" ? (
-        <Icon name="Check" size={10} color={colors.surface0} />
-      ) : state === "indeterminate" ? (
-        <Icon name="Minus" size={10} color={colors.surface0} />
-      ) : null}
+    <View style={[styles.projAvatar, { backgroundColor: avatarColorFor(name) }]}>
+      <Text style={styles.projAvatarText}>{initial}</Text>
     </View>
   );
 }
 
-function PageHeader({
+function SheetHeader({
   title,
   onBack,
   colors,
@@ -180,25 +242,25 @@ function PageHeader({
   onBack: () => void;
   colors: PluginSidebarViewProps["theme"]["colors"];
 }) {
-  const [hovered, setHovered] = useState(false);
   return (
-    <View style={[styles.pageHeader, { borderBottomColor: colors.border }]}>
-      <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
-        <Pressable
-          onPress={onBack}
-          hitSlop={6}
-          style={({ pressed }) => [
-            styles.backBtn,
-            hovered && { opacity: 0.85 },
-            pressed && { opacity: 0.6 },
-          ]}
-        >
-          <Icon name="ChevronLeft" size={14} color={colors.foregroundMuted} />
-          <Text style={[styles.pageTitle, { color: colors.foreground }]}>{title}</Text>
-        </Pressable>
-      </View>
+    <View style={[styles.sheetHeader, { borderBottomColor: colors.border }]}>
+      <Pressable onPress={onBack} hitSlop={8} style={styles.sheetBackBtn}>
+        <Icon name="ChevronLeft" size={16} color={colors.foregroundMuted} />
+        <Text style={[styles.sheetTitle, { color: colors.foreground }]}>{title}</Text>
+      </Pressable>
     </View>
   );
+}
+
+function getViewport(): { vw: number; vh: number } {
+  const win =
+    typeof globalThis !== "undefined"
+      ? (globalThis as { innerWidth?: number; innerHeight?: number })
+      : {};
+  return {
+    vw: typeof win.innerWidth === "number" ? win.innerWidth : 1200,
+    vh: typeof win.innerHeight === "number" ? win.innerHeight : 800,
+  };
 }
 
 export function DisplayPreferencesPopover({
@@ -216,7 +278,7 @@ export function DisplayPreferencesPopover({
   theme,
 }: {
   open: boolean;
-  anchor: { x: number; y: number } | null;
+  anchor: AnchorRect | null;
   compact: boolean;
   onClose: () => void;
   config: SidebarConfig;
@@ -229,11 +291,41 @@ export function DisplayPreferencesPopover({
   theme: PluginSidebarViewProps["theme"];
 }) {
   const colors = theme.colors;
-  const [page, setPage] = useState<MenuPageId>("root");
+
+  // Compact/mobile uses stacked page navigation; desktop uses cascading flyout submenus.
+  const [sheetPage, setSheetPage] = useState<SheetPageId>("root");
+  const [activeSub1, setActiveSub1] = useState<SubPageId | null>(null);
+  const [activeSub2, setActiveSub2] = useState<SubPageId | null>(null);
+  const [sub1Top, setSub1Top] = useState<number>(0);
+  const [sub2Top, setSub2Top] = useState<number>(0);
+
+  const rowRefs = useRef<Partial<Record<SubPageId, View | null>>>({});
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
-    if (!open) setPage("root");
-  }, [open]);
+    if (!open) {
+      clearTimers();
+      setSheetPage("root");
+      setActiveSub1(null);
+      setActiveSub2(null);
+    }
+  }, [open, clearTimers]);
+
+  useEffect(() => {
+    return clearTimers;
+  }, [clearTimers]);
 
   useEffect(() => {
     if (!open || Platform.OS !== "web" || compact) return;
@@ -253,6 +345,86 @@ export function DisplayPreferencesPopover({
       target.removeEventListener?.("blur", onClose);
     };
   }, [open, compact, onClose]);
+
+  const registerRowRef = useCallback((id: SubPageId, node: View | null) => {
+    rowRefs.current[id] = node;
+  }, []);
+
+  const measureRowTop = useCallback((id: SubPageId, fallback: number): number => {
+    const node = rowRefs.current[id] as unknown as {
+      getBoundingClientRect?: () => DomRectLike;
+    } | null;
+    const rect = node?.getBoundingClientRect?.();
+    return rect ? rect.top - PASEO_SPACING[1] : fallback;
+  }, []);
+
+  const openSub1Now = useCallback(
+    (id: SubPageId) => {
+      clearTimers();
+      setSub1Top(measureRowTop(id, (anchor?.bottom ?? 72) + 6));
+      setActiveSub1(id);
+      if (id !== "show") setActiveSub2(null);
+    },
+    [anchor, clearTimers, measureRowTop],
+  );
+
+  const openSub2Now = useCallback(
+    (id: SubPageId) => {
+      clearTimers();
+      setSub2Top(measureRowTop(id, sub1Top));
+      setActiveSub2(id);
+    },
+    [clearTimers, measureRowTop, sub1Top],
+  );
+
+  const scheduleHoverOpen1 = useCallback(
+    (id: SubPageId) => {
+      clearTimers();
+      openTimerRef.current = setTimeout(() => {
+        setSub1Top(measureRowTop(id, (anchor?.bottom ?? 72) + 6));
+        setActiveSub1(id);
+        if (id !== "show") setActiveSub2(null);
+      }, HOVER_OPEN_DELAY_MS);
+    },
+    [anchor, clearTimers, measureRowTop],
+  );
+
+  const scheduleHoverOpen2 = useCallback(
+    (id: SubPageId) => {
+      clearTimers();
+      openTimerRef.current = setTimeout(() => {
+        setSub2Top(measureRowTop(id, sub1Top));
+        setActiveSub2(id);
+      }, HOVER_OPEN_DELAY_MS);
+    },
+    [clearTimers, measureRowTop, sub1Top],
+  );
+
+  const scheduleHoverClose = useCallback(
+    (depth: 1 | 2) => {
+      if (openTimerRef.current !== null) {
+        clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
+      if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = setTimeout(() => {
+        if (depth === 1) {
+          setActiveSub1(null);
+          setActiveSub2(null);
+        } else {
+          setActiveSub2(null);
+        }
+      }, HOVER_CLOSE_GRACE_MS);
+    },
+    [],
+  );
+
+  const cancelHoverClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
 
   const groupedProjects = useMemo(() => {
     const byGroup = new Map<string, FilterableProject[]>();
@@ -277,7 +449,6 @@ export function DisplayPreferencesPopover({
 
   if (!open) return null;
 
-  // Single unified visibility model: a project is checked/visible iff it is NOT in effectiveHidden.
   const effectiveHidden = new Set<string>(deviceState.hiddenProjects);
   if (deviceState.filteredProjects.length > 0) {
     const allowed = new Set(deviceState.filteredProjects);
@@ -329,13 +500,19 @@ export function DisplayPreferencesPopover({
     applyHiddenSet(next);
   };
 
-  const renderContent = () => {
-    if (page === "sort") {
+  const toggleTrailing = (choice: "timestamp" | "diff") => {
+    onUpdateDevice({
+      trailing: deviceState.trailing === choice ? "none" : choice,
+      showDiff: false,
+    });
+  };
+
+  const renderSubPage = (pageId: SubPageId, isSheet: boolean) => {
+    if (pageId === "sort") {
       return (
         <View>
-          <PageHeader title="Sort" onBack={() => setPage("root")} colors={colors} />
           {(["recent", "created", "name"] as const).map((id) => (
-            <CheckOptionRow
+            <MenuCheckOptionRow
               key={id}
               label={SORT_LABELS[id]}
               selected={deviceState.sortBy === id}
@@ -347,18 +524,17 @@ export function DisplayPreferencesPopover({
       );
     }
 
-    if (page === "title") {
+    if (pageId === "title") {
       return (
         <View>
-          <PageHeader title="Workspace title" onBack={() => setPage("root")} colors={colors} />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Title"
             icon="Type"
             selected={deviceState.titleSource === "title"}
             onPress={() => onUpdateDevice({ titleSource: "title" })}
             colors={colors}
           />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Branch"
             icon="GitBranch"
             selected={deviceState.titleSource === "branch"}
@@ -369,104 +545,101 @@ export function DisplayPreferencesPopover({
       );
     }
 
-    if (page === "show") {
-      const toggleTrailing = (choice: "timestamp" | "diff") => {
-        onUpdateDevice({
-          trailing: deviceState.trailing === choice ? "none" : choice,
-          showDiff: false,
-        });
-      };
-
+    if (pageId === "show") {
+      const hoverOtherRow = !isSheet ? () => scheduleHoverClose(2) : undefined;
       return (
         <View>
-          <PageHeader title="Show on rows" onBack={() => setPage("root")} colors={colors} />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Branch"
             icon="GitBranch"
             selected={deviceState.showBranch}
             onPress={() => onUpdateDevice({ showBranch: !deviceState.showBranch })}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Pull request"
             icon="GitPullRequest"
             selected={deviceState.showPullRequest}
             onPress={() => onUpdateDevice({ showPullRequest: !deviceState.showPullRequest })}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Labels"
             icon="Tag"
             selected={deviceState.showLabels}
             onPress={() => onUpdateDevice({ showLabels: !deviceState.showLabels })}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
-          <SubTriggerRow
+          <MenuSubTriggerRow
+            id="checks"
             label="Checks"
             value={CHECKS_LABELS[deviceState.checksDisplay]}
-            onPress={() => setPage("checks")}
+            active={!isSheet && activeSub2 === "checks"}
+            onHoverEnter={!isSheet ? scheduleHoverOpen2 : undefined}
+            onHoverLeave={!isSheet ? () => scheduleHoverClose(2) : undefined}
+            registerRowRef={!isSheet ? registerRowRef : undefined}
+            onPress={() => (isSheet ? setSheetPage("checks") : openSub2Now("checks"))}
             colors={colors}
           />
           <View style={[styles.separator, { backgroundColor: colors.border }]} />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Timestamp"
             icon="Clock"
             selected={deviceState.trailing === "timestamp"}
             onPress={() => toggleTrailing("timestamp")}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
-          <CheckOptionRow
-            label="Diff stats"
+          <MenuCheckOptionRow
+            label="Diff"
             icon="Diff"
             selected={deviceState.trailing === "diff"}
             onPress={() => toggleTrailing("diff")}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
           <View style={[styles.separator, { backgroundColor: colors.border }]} />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Empty projects"
             icon="Folder"
             selected={config.showEmptyProjects}
             onPress={() => onUpdateConfig({ showEmptyProjects: !config.showEmptyProjects })}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
-          <CheckOptionRow
-            label="Background workspaces"
-            icon="Layers"
-            selected={deviceState.showBackground}
-            onPress={() => onUpdateDevice({ showBackground: !deviceState.showBackground })}
-            colors={colors}
-          />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Strip company prefix"
             icon="Scissors"
             selected={config.stripGroupPrefix}
             onPress={() => onUpdateConfig({ stripGroupPrefix: !config.stripGroupPrefix })}
+            onPointerEnter={hoverOtherRow}
             colors={colors}
           />
         </View>
       );
     }
 
-    if (page === "checks") {
+    if (pageId === "checks") {
       return (
         <View>
-          <PageHeader title="Checks" onBack={() => setPage("show")} colors={colors} />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Icon & text"
             icon="Captions"
             selected={deviceState.checksDisplay === "iconAndText"}
             onPress={() => onUpdateDevice({ checksDisplay: "iconAndText" })}
             colors={colors}
           />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Icon only"
             icon="CircleCheck"
             selected={deviceState.checksDisplay === "icon"}
             onPress={() => onUpdateDevice({ checksDisplay: "icon" })}
             colors={colors}
           />
-          <CheckOptionRow
+          <MenuCheckOptionRow
             label="Hidden"
             icon="EyeOff"
             selected={deviceState.checksDisplay === "none"}
@@ -477,13 +650,12 @@ export function DisplayPreferencesPopover({
       );
     }
 
-    if (page === "status") {
+    if (pageId === "status") {
       return (
         <View>
-          <PageHeader title="Status" onBack={() => setPage("root")} colors={colors} />
           {(["all", "active", "needs_input", "attention", "running", "failed", "pinned"] as const).map(
             (id) => (
-              <CheckOptionRow
+              <MenuCheckOptionRow
                 key={id}
                 label={STATUS_LABELS[id]}
                 selected={deviceState.statusFilter === id}
@@ -496,161 +668,214 @@ export function DisplayPreferencesPopover({
       );
     }
 
-    if (page === "projects") {
-      return (
-        <View>
-          <PageHeader title="Projects" onBack={() => setPage("root")} colors={colors} />
-          <MenuHoverRow onPress={toggleAllProjects} colors={colors}>
-            <View style={styles.rowLeft}>
-              <Text style={[styles.rowLabel, { color: colors.foreground, fontWeight: "500" }]}>
-                All projects
-              </Text>
-            </View>
-            <View style={styles.rowRight}>
-              <Text style={[styles.countHint, { color: colors.foregroundMuted }]}>
-                {visibleCount}/{totalCount}
-              </Text>
-              <CheckboxIndicator state={allProjectsState} colors={colors} />
-            </View>
-          </MenuHoverRow>
-          <View style={[styles.separator, { backgroundColor: colors.border }]} />
-          <ScrollView style={styles.projectScroll}>
-            {groupedProjects.map(({ group, items }, idx) => {
-              const groupVisible = items.filter((p) => !effectiveHidden.has(p.id)).length;
-              const groupState: "checked" | "indeterminate" | "unchecked" =
-                groupVisible === items.length
-                  ? "checked"
-                  : groupVisible === 0
-                    ? "unchecked"
-                    : "indeterminate";
+    // Projects filter — Paseo's subtle trailing checkmarks, real project avatars, and checkable company groups
+    const { vh } = getViewport();
+    const listMaxHeight = isSheet ? 380 : Math.max(240, vh - 120);
 
-              return (
-                <View key={group}>
-                  {idx > 0 ? (
-                    <View style={[styles.groupDivider, { backgroundColor: colors.border }]} />
-                  ) : null}
-                  <MenuHoverRow
-                    onPress={() => toggleCompanyVisibility(items)}
-                    colors={colors}
-                    style={styles.companyFilterRow}
+    return (
+      <View>
+        <MenuItemRow onPress={toggleAllProjects} colors={colors}>
+          <Text style={[styles.itemText, { color: colors.foreground }]} numberOfLines={1}>
+            All projects
+          </Text>
+          <View style={styles.checkSlot}>
+            {allProjectsState === "checked" ? (
+              <Icon name="Check" size={PASEO_ICON_SIZE.sm} color={colors.foregroundMuted} />
+            ) : allProjectsState === "indeterminate" ? (
+              <Icon name="Minus" size={PASEO_ICON_SIZE.sm} color={colors.foregroundMuted} />
+            ) : null}
+          </View>
+        </MenuItemRow>
+
+        <View style={[styles.separator, { backgroundColor: colors.border }]} />
+
+        <ScrollView
+          style={{ maxHeight: listMaxHeight }}
+          showsVerticalScrollIndicator={false}
+        >
+          {groupedProjects.map(({ group, items }, idx) => {
+            const groupVisible = items.filter((p) => !effectiveHidden.has(p.id)).length;
+            const groupState: "checked" | "indeterminate" | "unchecked" =
+              groupVisible === items.length
+                ? "checked"
+                : groupVisible === 0
+                  ? "unchecked"
+                  : "indeterminate";
+
+            return (
+              <View key={group}>
+                {idx > 0 ? (
+                  <View style={[styles.separator, { backgroundColor: colors.border }]} />
+                ) : null}
+
+                <MenuItemRow
+                  onPress={() => toggleCompanyVisibility(items)}
+                  muted={groupState === "unchecked"}
+                  colors={colors}
+                >
+                  <Text
+                    style={[
+                      styles.companyItemText,
+                      {
+                        color:
+                          groupState === "unchecked"
+                            ? colors.foregroundMuted
+                            : colors.foreground,
+                      },
+                    ]}
+                    numberOfLines={1}
                   >
-                    <View style={styles.rowLeft}>
+                    {group}
+                  </Text>
+                  <View style={styles.companyTrailing}>
+                    <Text style={[styles.countHint, { color: colors.foregroundMuted }]}>
+                      {groupVisible}/{items.length}
+                    </Text>
+                    <View style={styles.checkSlot}>
+                      {groupState === "checked" ? (
+                        <Icon
+                          name="Check"
+                          size={PASEO_ICON_SIZE.sm}
+                          color={colors.foregroundMuted}
+                        />
+                      ) : groupState === "indeterminate" ? (
+                        <Icon
+                          name="Minus"
+                          size={PASEO_ICON_SIZE.sm}
+                          color={colors.foregroundMuted}
+                        />
+                      ) : null}
+                    </View>
+                  </View>
+                </MenuItemRow>
+
+                {items.map((p) => {
+                  const isVisible = !effectiveHidden.has(p.id);
+                  return (
+                    <MenuItemRow
+                      key={p.id}
+                      onPress={() => toggleProjectVisibility(p.id)}
+                      muted={!isVisible}
+                      colors={colors}
+                      style={styles.projectFilterRow}
+                    >
+                      <View style={styles.leadingSlot}>
+                        <ProjectMenuAvatar name={p.name} iconUri={p.iconUri} />
+                      </View>
                       <Text
                         style={[
-                          styles.companyFilterTitle,
-                          {
-                            color:
-                              groupState === "unchecked"
-                                ? colors.foregroundMuted
-                                : colors.foreground,
-                          },
+                          styles.itemText,
+                          { color: isVisible ? colors.foreground : colors.foregroundMuted },
                         ]}
                         numberOfLines={1}
                       >
-                        {group}
+                        {p.name}
                       </Text>
-                    </View>
-                    <View style={styles.rowRight}>
-                      <Text style={[styles.countHint, { color: colors.foregroundMuted }]}>
-                        {groupVisible}/{items.length}
-                      </Text>
-                      <CheckboxIndicator state={groupState} colors={colors} />
-                    </View>
-                  </MenuHoverRow>
+                      <View style={styles.checkSlot}>
+                        {isVisible ? (
+                          <Icon
+                            name="Check"
+                            size={PASEO_ICON_SIZE.sm}
+                            color={colors.foregroundMuted}
+                          />
+                        ) : null}
+                      </View>
+                    </MenuItemRow>
+                  );
+                })}
+              </View>
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
+  };
 
-                  {items.map((p) => {
-                    const isVisible = !effectiveHidden.has(p.id);
-                    return (
-                      <MenuHoverRow
-                        key={p.id}
-                        onPress={() => toggleProjectVisibility(p.id)}
-                        colors={colors}
-                        style={styles.projectFilterRow}
-                      >
-                        <View style={styles.rowLeft}>
-                          {p.iconUri ? (
-                            <Image
-                              source={{ uri: p.iconUri }}
-                              style={[styles.projIcon, !isVisible && { opacity: 0.45 }]}
-                              resizeMode="contain"
-                            />
-                          ) : (
-                            <Icon
-                              name="Folder"
-                              size={13}
-                              color={colors.foregroundMuted}
-                            />
-                          )}
-                          <Text
-                            style={[
-                              styles.rowLabel,
-                              { color: isVisible ? colors.foreground : colors.foregroundMuted },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {p.name}
-                          </Text>
-                        </View>
-                        <CheckboxIndicator
-                          state={isVisible ? "checked" : "unchecked"}
-                          colors={colors}
-                        />
-                      </MenuHoverRow>
-                    );
-                  })}
-                </View>
-              );
-            })}
-          </ScrollView>
-        </View>
-      );
-    }
-
-    // Root menu — mirrors Paseo's exact root Display Preferences structure
+  const renderRootPage = (isSheet: boolean) => {
+    const hoverLeafRow = !isSheet ? () => scheduleHoverClose(1) : undefined;
     return (
       <View>
-        <SubTriggerRow
+        <MenuSubTriggerRow
+          id="sort"
           label="Sort"
           value={SORT_LABELS[deviceState.sortBy]}
-          onPress={() => setPage("sort")}
+          active={!isSheet && activeSub1 === "sort"}
+          onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
+          onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
+          registerRowRef={!isSheet ? registerRowRef : undefined}
+          onPress={() => (isSheet ? setSheetPage("sort") : openSub1Now("sort"))}
           colors={colors}
         />
-        <SubTriggerRow
+        <MenuSubTriggerRow
+          id="title"
           label="Title"
           value={TITLE_LABELS[deviceState.titleSource]}
-          onPress={() => setPage("title")}
+          active={!isSheet && activeSub1 === "title"}
+          onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
+          onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
+          registerRowRef={!isSheet ? registerRowRef : undefined}
+          onPress={() => (isSheet ? setSheetPage("title") : openSub1Now("title"))}
           colors={colors}
         />
-        <SubTriggerRow label="Show" onPress={() => setPage("show")} colors={colors} />
+        <MenuSubTriggerRow
+          id="show"
+          label="Show"
+          active={!isSheet && activeSub1 === "show"}
+          onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
+          onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
+          registerRowRef={!isSheet ? registerRowRef : undefined}
+          onPress={() => (isSheet ? setSheetPage("show") : openSub1Now("show"))}
+          colors={colors}
+        />
         <View style={[styles.separator, { backgroundColor: colors.border }]} />
         {projects.length > 1 ? (
-          <SubTriggerRow
-            label="Projects"
-            value={hasProjectFilter ? `${visibleCount}/${totalCount}` : undefined}
+          <MenuSubTriggerRow
+            id="projects"
+            label="Project"
             indicator={hasProjectFilter}
-            onPress={() => setPage("projects")}
+            active={!isSheet && activeSub1 === "projects"}
+            onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
+            onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
+            registerRowRef={!isSheet ? registerRowRef : undefined}
+            onPress={() => (isSheet ? setSheetPage("projects") : openSub1Now("projects"))}
             colors={colors}
           />
         ) : null}
-        <SubTriggerRow
+        <MenuSubTriggerRow
+          id="status"
           label="Status"
-          value={deviceState.statusFilter !== "all" ? STATUS_LABELS[deviceState.statusFilter] : undefined}
+          value={
+            deviceState.statusFilter !== "all" ? STATUS_LABELS[deviceState.statusFilter] : undefined
+          }
           indicator={deviceState.statusFilter !== "all"}
-          onPress={() => setPage("status")}
+          active={!isSheet && activeSub1 === "status"}
+          onHoverEnter={!isSheet ? scheduleHoverOpen1 : undefined}
+          onHoverLeave={!isSheet ? () => scheduleHoverClose(1) : undefined}
+          registerRowRef={!isSheet ? registerRowRef : undefined}
+          onPress={() => (isSheet ? setSheetPage("status") : openSub1Now("status"))}
+          colors={colors}
+        />
+        <View style={[styles.separator, { backgroundColor: colors.border }]} />
+        <MenuCheckOptionRow
+          label="Show background"
+          selected={deviceState.showBackground}
+          onPress={() => onUpdateDevice({ showBackground: !deviceState.showBackground })}
+          onPointerEnter={hoverLeafRow}
           colors={colors}
         />
         {hasActiveFilters ? (
           <>
             <View style={[styles.separator, { backgroundColor: colors.border }]} />
-            <MenuHoverRow
+            <MenuItemRow
               onPress={() => {
                 onResetFilters();
                 onClose();
               }}
+              onPointerEnter={hoverLeafRow}
               colors={colors}
             >
-              <Text style={[styles.rowLabel, { color: colors.foregroundMuted }]}>Clear filters</Text>
-            </MenuHoverRow>
+              <Text style={[styles.itemText, { color: colors.foregroundMuted }]}>Clear filters</Text>
+            </MenuItemRow>
           </>
         ) : null}
       </View>
@@ -658,41 +883,125 @@ export function DisplayPreferencesPopover({
   };
 
   if (compact || Platform.OS !== "web") {
+    const pageTitle: Record<SheetPageId, string> = {
+      root: "Display",
+      sort: "Sort",
+      title: "Title",
+      show: "Show",
+      checks: "Checks",
+      projects: "Project",
+      status: "Status",
+    };
+
     return (
       <Modal title="Display" open={true} onOpenChange={(next) => !next && onClose()}>
-        <Modal.Content>{renderContent()}</Modal.Content>
+        <Modal.Content>
+          {sheetPage === "root" ? (
+            renderRootPage(true)
+          ) : (
+            <View>
+              <SheetHeader
+                title={pageTitle[sheetPage]}
+                onBack={() => setSheetPage(sheetPage === "checks" ? "show" : "root")}
+                colors={colors}
+              />
+              {renderSubPage(sheetPage, true)}
+            </View>
+          )}
+        </Modal.Content>
       </Modal>
     );
   }
 
-  const win =
-    typeof globalThis !== "undefined"
-      ? (globalThis as { innerWidth?: number; innerHeight?: number })
-      : {};
-  const vw = typeof win.innerWidth === "number" ? win.innerWidth : 1200;
-  const vh = typeof win.innerHeight === "number" ? win.innerHeight : 800;
-  const rawX = (anchor?.x ?? 220) - MENU_WIDTH + 18;
-  const rawY = (anchor?.y ?? 70) + 14;
-  const left = Math.max(VIEWPORT_PAD, Math.min(rawX, vw - MENU_WIDTH - VIEWPORT_PAD));
-  const top = Math.max(VIEWPORT_PAD, Math.min(rawY, vh - 380));
+  // Desktop cascading flyout layout (matches Paseo's `MenuSurface`)
+  const { vw, vh } = getViewport();
+  const rootRawLeft = (anchor?.right ?? 260) - ROOT_MENU_WIDTH;
+  const rootLeft = Math.max(VIEWPORT_PAD, Math.min(rootRawLeft, vw - ROOT_MENU_WIDTH - VIEWPORT_PAD));
+  const rootTop = Math.max(VIEWPORT_PAD, Math.min((anchor?.bottom ?? 64) + 6, vh - 300));
+
+  const sub1Width = activeSub1 === "projects" ? PROJECT_SUB_WIDTH : SUB_MENU_WIDTH;
+  const sub1RightCandidate = rootLeft + ROOT_MENU_WIDTH - SUBMENU_OVERLAP;
+  const sub1Left =
+    sub1RightCandidate + sub1Width + VIEWPORT_PAD <= vw
+      ? sub1RightCandidate
+      : Math.max(VIEWPORT_PAD, rootLeft - sub1Width + SUBMENU_OVERLAP);
+  const sub1EstHeight = activeSub1 === "projects" ? Math.min(vh - 48, 520) : 260;
+  const clampedSub1Top = Math.max(
+    VIEWPORT_PAD,
+    Math.min(sub1Top || rootTop, vh - sub1EstHeight - VIEWPORT_PAD),
+  );
+
+  const sub2RightCandidate = sub1Left + sub1Width - SUBMENU_OVERLAP;
+  const sub2Left =
+    sub2RightCandidate + SUB_MENU_WIDTH + VIEWPORT_PAD <= vw
+      ? sub2RightCandidate
+      : Math.max(VIEWPORT_PAD, sub1Left - SUB_MENU_WIDTH + SUBMENU_OVERLAP);
+  const clampedSub2Top = Math.max(
+    VIEWPORT_PAD,
+    Math.min(sub2Top || clampedSub1Top, vh - 150),
+  );
 
   return (
     <RNModal visible transparent animationType="none" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+
+        {/* Root MenuSurface */}
         <View
+          onPointerEnter={cancelHoverClose}
           style={[
-            styles.popover,
+            styles.surface,
             {
-              left,
-              top,
+              width: ROOT_MENU_WIDTH,
+              left: rootLeft,
+              top: rootTop,
               backgroundColor: colors.surface1,
               borderColor: colors.border,
             },
           ]}
         >
-          {renderContent()}
+          {renderRootPage(false)}
         </View>
+
+        {/* Level 1 cascading flyout */}
+        {activeSub1 ? (
+          <View
+            onPointerEnter={cancelHoverClose}
+            onPointerLeave={() => scheduleHoverClose(1)}
+            style={[
+              styles.surface,
+              {
+                width: sub1Width,
+                left: sub1Left,
+                top: clampedSub1Top,
+                backgroundColor: colors.surface1,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            {renderSubPage(activeSub1, false)}
+          </View>
+        ) : null}
+
+        {/* Level 2 cascading flyout (Show -> Checks) */}
+        {activeSub1 === "show" && activeSub2 ? (
+          <View
+            onPointerEnter={cancelHoverClose}
+            onPointerLeave={() => scheduleHoverClose(2)}
+            style={[
+              styles.surface,
+              {
+                width: SUB_MENU_WIDTH,
+                left: sub2Left,
+                top: clampedSub2Top,
+                backgroundColor: colors.surface1,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            {renderSubPage(activeSub2, false)}
+          </View>
+        ) : null}
       </View>
     </RNModal>
   );
@@ -703,117 +1012,133 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "transparent",
   },
-  popover: {
+  // Exact Paseo `MenuSurface` tokens (`packages/app/src/components/ui/menu/menu-overlay.tsx`)
+  surface: {
     position: "absolute",
-    width: MENU_WIDTH,
-    borderRadius: 10,
+    borderRadius: PASEO_RADIUS.lg,
     borderWidth: 1,
-    paddingVertical: 5,
-    paddingHorizontal: 4,
+    paddingVertical: PASEO_SPACING[1],
     shadowColor: "#000000",
-    shadowOpacity: 0.38,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 12,
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 10,
+    overflow: "hidden",
   },
-  pageHeader: {
-    paddingBottom: 5,
-    marginBottom: 4,
-    paddingHorizontal: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  backBtn: {
+  // Exact Paseo `MenuItem` tokens (`packages/app/src/components/ui/menu/menu-item.tsx`)
+  menuItem: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingVertical: 3,
-  },
-  pageTitle: {
-    fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  menuRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 8,
-    paddingVertical: 6.5,
-    borderRadius: 6,
-    gap: 8,
-  },
-  companyFilterRow: {
-    paddingVertical: 6,
-  },
-  companyFilterTitle: {
-    fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: 13,
-    fontWeight: "600",
-    flexShrink: 1,
+    minHeight: PASEO_MENU_ITEM_HEIGHT,
+    gap: PASEO_SPACING[2],
+    marginHorizontal: PASEO_SPACING[1],
+    paddingHorizontal: PASEO_SPACING[2],
+    paddingVertical: PASEO_SPACING[1],
+    borderRadius: PASEO_RADIUS.md,
   },
   projectFilterRow: {
-    paddingLeft: 16,
-    paddingVertical: 5.5,
+    paddingLeft: PASEO_SPACING[2] + PASEO_SPACING[2],
   },
-  rowLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
+  itemMuted: {
+    opacity: 0.62,
+  },
+  itemText: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.base,
+    lineHeight: PASEO_TITLE_LINE_HEIGHT,
+    fontWeight: "400",
     flex: 1,
     minWidth: 0,
   },
-  rowRight: {
-    flexDirection: "row",
+  companyItemText: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.base,
+    lineHeight: PASEO_TITLE_LINE_HEIGHT,
+    fontWeight: "600",
+    flex: 1,
+    minWidth: 0,
+  },
+  leadingSlot: {
+    width: PASEO_ICON_SIZE.md,
     alignItems: "center",
-    gap: 6,
+    justifyContent: "center",
     flexShrink: 0,
   },
-  rowLabel: {
-    fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: 13,
-    fontWeight: "400",
-    flexShrink: 1,
+  checkSlot: {
+    width: PASEO_ICON_SIZE.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    marginLeft: "auto",
   },
-  rowValue: {
+  subTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: PASEO_SPACING[1.5],
+    marginLeft: "auto",
+    flexShrink: 0,
+  },
+  companyTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: PASEO_SPACING[1.5],
+    marginLeft: "auto",
+    flexShrink: 0,
+  },
+  subValueText: {
     fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: PASEO_FONT_SIZE.sm,
+    fontSize: PASEO_FONT_SIZE.base,
+    lineHeight: PASEO_TITLE_LINE_HEIGHT,
+    fontWeight: "400",
     maxWidth: 96,
+  },
+  subIndicatorDot: {
+    width: 6,
+    height: 6,
+    borderRadius: PASEO_RADIUS.full,
   },
   countHint: {
     fontFamily: PASEO_UI_FONT_FAMILY,
-    fontSize: 11,
+    fontSize: PASEO_FONT_SIZE.sm,
     fontVariant: ["tabular-nums"],
   },
-  checkbox: {
-    width: 14,
-    height: 14,
-    borderRadius: 3.5,
-    borderWidth: 1.25,
+  // Full-bleed 1px separator matching `menu-item.tsx`
+  separator: {
+    height: 1,
+    marginVertical: PASEO_SPACING[1],
+  },
+  projIconImg: {
+    width: PASEO_ICON_SIZE.md,
+    height: PASEO_ICON_SIZE.md,
+    borderRadius: 4,
+  },
+  projAvatar: {
+    width: PASEO_ICON_SIZE.md,
+    height: PASEO_ICON_SIZE.md,
+    borderRadius: 4,
     alignItems: "center",
     justifyContent: "center",
   },
-  indicatorDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  projAvatarText: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 9.5,
+    fontWeight: "700",
+    color: "#ffffff",
   },
-  separator: {
-    height: StyleSheet.hairlineWidth,
-    marginVertical: 4,
-    marginHorizontal: 6,
+  sheetHeader: {
+    paddingBottom: PASEO_SPACING[2],
+    marginBottom: PASEO_SPACING[1],
+    paddingHorizontal: PASEO_SPACING[2],
+    borderBottomWidth: 1,
   },
-  groupDivider: {
-    height: StyleSheet.hairlineWidth,
-    marginVertical: 3,
-    marginHorizontal: 8,
-    opacity: 0.6,
+  sheetBackBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: PASEO_SPACING[1.5],
   },
-  projectScroll: {
-    maxHeight: 320,
-  },
-  projIcon: {
-    width: 14,
-    height: 14,
-    borderRadius: 3,
+  sheetTitle: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.base,
+    fontWeight: "500",
   },
 });

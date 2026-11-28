@@ -44,9 +44,29 @@ export const PASEO_ICON_SIZE = {
 } as const;
 
 export const PASEO_ROW_HEIGHT = 36;
+export const PASEO_MENU_ITEM_HEIGHT = 32;
 export const PASEO_TITLE_LINE_HEIGHT = 20;
 export const PASEO_STATUS_FILLED_DOT_SIZE = 6;
 export const PASEO_STATUS_ALERT_SIZE = 12;
+
+const AVATAR_COLORS = [
+  "#5b6b8a",
+  "#4c7a6b",
+  "#8a7248",
+  "#7d5a73",
+  "#4b7485",
+  "#6c5e8a",
+  "#855757",
+  "#4e7a78",
+] as const;
+
+export function avatarColorFor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
+}
 
 export interface PaseoStatusDotPalette {
   isDark: boolean;
