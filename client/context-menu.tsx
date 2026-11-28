@@ -1,4 +1,4 @@
-import { Fragment, useEffect, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Modal as RNModal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
@@ -33,26 +33,35 @@ interface WebContextEvent {
  */
 export function ContextMenuArea({
   onContextMenu,
+  onPointerEnter,
+  onPointerLeave,
   style,
   children,
 }: {
   onContextMenu?: (x: number, y: number) => void;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
   style?: ViewStyle;
   children: ReactNode;
 }) {
-  if (Platform.OS !== "web" || !onContextMenu) {
-    return style ? <View style={style}>{children}</View> : <>{children}</>;
-  }
-  const webProps = {
-    onContextMenu: (e: WebContextEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onContextMenu(e.clientX, e.clientY);
-    },
-  } as Record<string, unknown>;
+  const webProps =
+    Platform.OS === "web" && onContextMenu
+      ? ({
+          onContextMenu: (e: WebContextEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onContextMenu(e.clientX, e.clientY);
+          },
+        } as Record<string, unknown>)
+      : {};
 
   return (
-    <View style={style} {...webProps}>
+    <View
+      style={style}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      {...webProps}
+    >
       {children}
     </View>
   );
@@ -74,6 +83,52 @@ function clampPosition(x: number, y: number, count: number): { left: number; top
     left: Math.max(VIEWPORT_PAD, Math.min(x, vw - MENU_WIDTH - VIEWPORT_PAD)),
     top: Math.max(VIEWPORT_PAD, Math.min(y, vh - estHeight - VIEWPORT_PAD)),
   };
+}
+
+function ContextMenuRow({
+  item,
+  onClose,
+  colors,
+}: {
+  item: ContextMenuItem;
+  onClose: () => void;
+  colors: PluginSidebarViewProps["theme"]["colors"];
+}) {
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+      <Pressable
+        disabled={item.disabled}
+        onPress={() => {
+          onClose();
+          item.onPress();
+        }}
+        style={({ pressed }) => [
+          styles.menuRow,
+          (hovered || pressed) && { backgroundColor: colors.surface2 },
+          item.disabled && { opacity: 0.45 },
+        ]}
+      >
+        {item.icon ? (
+          <Icon
+            name={item.icon}
+            size={14}
+            color={item.danger ? colors.statusDanger : colors.foregroundMuted}
+          />
+        ) : null}
+        <Text
+          style={[
+            styles.menuRowText,
+            { color: item.danger ? colors.statusDanger : colors.foreground },
+          ]}
+          numberOfLines={1}
+        >
+          {item.label}
+        </Text>
+      </Pressable>
+    </View>
+  );
 }
 
 export function ContextMenuHost({
@@ -161,16 +216,17 @@ export function ContextMenuHost({
 
   return (
     <RNModal visible transparent animationType="none" onRequestClose={onClose}>
-      <Pressable
-        style={styles.backdrop}
-        onPress={onClose}
-        {...({
-          onContextMenu: (e: WebContextEvent) => {
-            e.preventDefault();
-            onClose();
-          },
-        } as Record<string, unknown>)}
-      >
+      <View style={styles.overlayRoot}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          {...({
+            onContextMenu: (e: WebContextEvent) => {
+              e.preventDefault();
+              onClose();
+            },
+          } as Record<string, unknown>)}
+        />
         <View
           style={[
             styles.popover,
@@ -181,7 +237,6 @@ export function ContextMenuHost({
               borderColor: colors.border,
             },
           ]}
-          onStartShouldSetResponder={() => true}
         >
           <Text style={[styles.popoverTitle, { color: colors.foregroundMuted }]} numberOfLines={1}>
             {menu.title}
@@ -191,45 +246,17 @@ export function ContextMenuHost({
               {item.separatorBefore ? (
                 <View style={[styles.separator, { backgroundColor: colors.border }]} />
               ) : null}
-              <Pressable
-                disabled={item.disabled}
-                onPress={() => {
-                  onClose();
-                  item.onPress();
-                }}
-                style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-                  styles.menuRow,
-                  (hovered || pressed) && { backgroundColor: colors.surface2 },
-                  item.disabled && { opacity: 0.45 },
-                ]}
-              >
-                {item.icon ? (
-                  <Icon
-                    name={item.icon}
-                    size={14}
-                    color={item.danger ? colors.statusDanger : colors.foregroundMuted}
-                  />
-                ) : null}
-                <Text
-                  style={[
-                    styles.menuRowText,
-                    { color: item.danger ? colors.statusDanger : colors.foreground },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
+              <ContextMenuRow item={item} onClose={onClose} colors={colors} />
             </Fragment>
           ))}
         </View>
-      </Pressable>
+      </View>
     </RNModal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  overlayRoot: {
     flex: 1,
     backgroundColor: "transparent",
   },

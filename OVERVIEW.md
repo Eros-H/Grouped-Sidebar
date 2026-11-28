@@ -1,14 +1,13 @@
 # Grouped Sidebar
 
-Replaces Paseo's flat project list with **collapsible company/group accordions**, allowing you to keep projects organized by company without needing redundant prefixes in project names.
+Replaces Paseo's flat project list with **collapsible company/group accordions** while preserving Paseo's native workspace rows, hover controls, right-click menus, PR + CI check badges, and Display Preferences (`Settings2`) popover.
 
 ## Features
 
-- **Collapsible company accordions** (`Bioflore`, `Marcelo`, `Titan`, `LookUp`, `Lacrux`, `Paseo`, `Personal`, plus any custom group).
+- **Collapsible company accordions** (`Bioflore`, `Marcelo`, `Titan`, `LookUp`, `Lacrux`, `Paseo`, `Personal`, plus any custom group) with rolled-up attention dots when collapsed.
 - **Automatic grouping** by display-name prefix (`Company · Project`) **and** repository folder path (`/repos/<company>/<repo>`), so projects stay grouped even after removing prefixes from their names.
-- **Prefix stripping** inside accordions (enabled by default, configurable in **Settings → Plugins → Grouped Sidebar**).
-- **Rolled-up status dots** on collapsed company headers whenever a workspace inside is `running`, `needs_input`, or `failed`.
-- **Real project icons** loaded from Paseo's icon store, pinned workspaces at the top, quick filter search, and per-device persisted collapse state.
+- **Native workspace metadata & actions:** Live GitHub PR number, state icon, clickable external PR link, CI check indicator (`passed` / `failed` / `running`), hover Archive & `···` buttons, and right-click context menu.
+- **Native Display Preferences (`Settings2`) popover:** Multi-page floating menu for `Sort`, `Title` (`Title` / `Branch`), `Show` (Pull request, Diff stats, Checks, Empty projects, Prefix stripping), `Projects`, and `Status`.
 
 ## Enable after installing
 

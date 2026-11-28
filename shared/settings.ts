@@ -18,7 +18,9 @@ export const SidebarConfigSchema = z.object({
   /** Default group name for projects that match no prefix, folder, or custom rule. */
   defaultGroup: z.string().min(1).default("Personal"),
   /** Preferred ordering of company/group accordions (unlisted groups follow alphabetically). */
-  groupOrder: z.array(z.string()).default(["Personal", "Bioflore", "Marcelo", "Titan", "LookUp", "Lacrux", "Paseo"]),
+  groupOrder: z
+    .array(z.string())
+    .default(["Personal", "Bioflore", "Marcelo", "Titan", "LookUp", "Lacrux", "Paseo"]),
   /** Explicit projectId -> group name overrides. */
   projectGroups: z.record(z.string(), z.string()).default({}),
   /** Additional path/name rules checked before folder heuristics. */
@@ -52,24 +54,42 @@ export const SortBySchema = z.enum(["recent", "name", "created"]);
 
 export type SortBy = z.infer<typeof SortBySchema>;
 
+export const TitleSourceSchema = z.enum(["title", "branch"]);
+
+export type TitleSource = z.infer<typeof TitleSourceSchema>;
+
+export const ChecksDisplaySchema = z.enum(["iconAndText", "icon", "none"]);
+
+export type ChecksDisplay = z.infer<typeof ChecksDisplaySchema>;
+
 export const SidebarDeviceStateSchema = z.object({
   /** Group keys that are currently collapsed on this device. */
   collapsedGroups: z.array(z.string()).default([]),
   /** Project IDs that are currently collapsed on this device. */
   collapsedProjects: z.array(z.string()).default([]),
+  /** Project IDs explicitly included in the project filter (empty = show all projects). */
+  filteredProjects: z.array(z.string()).default([]),
   /** Project IDs hidden from the sidebar on this device. */
   hiddenProjects: z.array(z.string()).default([]),
   /** Active workspace status filter. */
   statusFilter: StatusFilterSchema.default("all"),
   /** Workspace sort order within each project. */
   sortBy: SortBySchema.default("recent"),
+  /** Primary workspace label source (matching Paseo's Title / Branch preference). */
+  titleSource: TitleSourceSchema.default("title"),
+  /** Show PR number + state icon under workspace title. */
+  showPullRequest: z.boolean().default(true),
+  /** How CI check status is displayed next to the PR badge. */
+  checksDisplay: ChecksDisplaySchema.default("iconAndText"),
+  /** Show diff +N -M counts on workspace rows. */
+  showDiff: z.boolean().default(false),
 });
 
 export type SidebarDeviceState = z.infer<typeof SidebarDeviceStateSchema>;
 
 export const DEFAULT_DEVICE_STATE: SidebarDeviceState = SidebarDeviceStateSchema.parse({});
 
-/** Device-scoped settings so accordion open/closed state stays independent per device. */
+/** Device-scoped settings so accordion open/closed state and display filters stay per-device. */
 export const sidebarDeviceSettings = defineSettings({
   id: "grouped-sidebar-state",
   scope: "device",
