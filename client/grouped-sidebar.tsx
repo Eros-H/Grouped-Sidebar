@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { WorkspaceIndicator } from "@getpaseo/plugin";
 import {
@@ -32,6 +32,7 @@ import {
   type SidebarDeviceState,
   type StatusFilter,
   type TitleSource,
+  type TrailingDisplay,
 } from "../shared/settings";
 import { formatCompactTime } from "../shared/time";
 import {
@@ -56,7 +57,7 @@ import {
   PASEO_TITLE_LINE_HEIGHT,
   PASEO_UI_FONT_FAMILY,
 } from "./paseo-tokens";
-import { WorkspaceStatusGlyph } from "./status-ring";
+import { ProjectIconWithStatusBadge, WorkspaceStatusGlyph } from "./status-ring";
 import { ActionIconButton, TooltipProvider } from "./tooltip";
 
 const AVATAR_COLORS = [
@@ -166,95 +167,235 @@ function ProjectAvatar({
   );
 }
 
-/** Matches Paseo's native `PrBadge` + `CheckIndicator` inside `WorkspaceMetaRow`. */
-function WorkspacePrMetaRow({
+/**
+ * Self-updating compact timestamp matching Paseo's `WorkspaceTimestamp`:
+ * only this tiny `<Text>` re-renders when the relative label actually changes.
+ */
+const CompactTimestamp = memo(function CompactTimestamp({
+  iso,
+  color,
+}: {
+  iso: string | null | undefined;
+  color: string;
+}) {
+  const [label, setLabel] = useState(() => formatCompactTime(iso));
+
+  useEffect(() => {
+    setLabel(formatCompactTime(iso));
+    if (!iso) return;
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return;
+    // Past 7 days the label is a static calendar date ("Nov 20") and never changes.
+    if (Date.now() - ts >= 7 * 24 * 60 * 60 * 1000) return;
+
+    const intervalMs = Date.now() - ts < 60 * 60 * 1000 ? 30_000 : 5 * 60_000;
+    const id = setInterval(() => {
+      const next = formatCompactTime(iso);
+      setLabel((prev) => (prev === next ? prev : next));
+    }, intervalMs);
+    return () => clearInterval(id);
+  }, [iso]);
+
+  if (!label) return null;
+  return (
+    <Text style={[styles.timeText, { color }]} numberOfLines={1}>
+      {label}
+    </Text>
+  );
+});
+
+/** Matches Paseo's `SidebarSectionHeader` collapsible title with hover chevron. */
+function CollapsibleSectionHeading({
+  title,
+  collapsed,
+  onToggle,
+  colors,
+}: {
+  title: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  colors: PluginSidebarViewProps["theme"]["colors"];
+}) {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+      <Pressable onPress={onToggle} style={styles.sectionHeadingBtn}>
+        <Text style={[styles.pinnedHeading, { color: colors.foregroundMuted }]}>{title}</Text>
+        {hovered || collapsed ? (
+          <Icon
+            name={collapsed ? "ChevronRight" : "ChevronDown"}
+            size={PASEO_ICON_SIZE.xs}
+            color={colors.foregroundMuted}
+          />
+        ) : null}
+      </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Matches Paseo's `WorkspaceMetaRow` (`packages/app/src/components/sidebar/workspace-meta-row/index.tsx`):
+ * renders Branch, PR badge, CI Checks, and Labels as peers on one line separated by `·`.
+ */
+function WorkspaceMetaRow({
+  branch,
   pr,
+  labels,
+  showBranch,
+  showPullRequest,
+  showLabels,
   checksDisplay,
   colors,
 }: {
-  pr: WorkspacePrInfo;
+  branch: string | null;
+  pr: WorkspacePrInfo | null;
+  labels: readonly string[];
+  showBranch: boolean;
+  showPullRequest: boolean;
+  showLabels: boolean;
   checksDisplay: ChecksDisplay;
   colors: PluginSidebarViewProps["theme"]["colors"];
 }) {
   const [prHovered, setPrHovered] = useState(false);
   const dotPalette = getPaseoStatusDotPalette(colors);
 
+  const visibleBranch = showBranch && branch ? branch : null;
+  const visiblePr = showPullRequest && pr ? pr : null;
+  const showChecks = Boolean(visiblePr && checksDisplay !== "none" && visiblePr.checksStatus !== "none");
+  const visibleLabels = showLabels && labels.length > 0 ? labels : [];
+
+  if (!visibleBranch && !visiblePr && visibleLabels.length === 0) return null;
+
   const prIconName =
-    pr.state === "merged"
+    visiblePr?.state === "merged"
       ? "GitMerge"
-      : pr.state === "closed"
+      : visiblePr?.state === "closed"
         ? "GitPullRequestClosed"
-        : pr.state === "draft"
+        : visiblePr?.state === "draft"
           ? "GitPullRequestDraft"
           : "GitPullRequest";
 
   const prColor =
-    pr.state === "merged"
+    visiblePr?.state === "merged"
       ? dotPalette.merged
-      : pr.state === "closed"
+      : visiblePr?.state === "closed"
         ? colors.statusDanger
-        : pr.state === "draft"
+        : visiblePr?.state === "draft"
           ? colors.foregroundMuted
           : colors.statusSuccess;
 
-  const showChecks = checksDisplay !== "none" && pr.checksStatus !== "none";
   const checkIconName =
-    pr.checksStatus === "success"
+    visiblePr?.checksStatus === "success"
       ? "CircleCheck"
-      : pr.checksStatus === "failure"
+      : visiblePr?.checksStatus === "failure"
         ? "CircleX"
         : "Clock";
   const checkColor =
-    pr.checksStatus === "success"
+    visiblePr?.checksStatus === "success"
       ? colors.statusSuccess
-      : pr.checksStatus === "failure"
+      : visiblePr?.checksStatus === "failure"
         ? colors.statusDanger
         : colors.statusWarning;
   const checkLabel =
-    pr.checksStatus === "success"
+    visiblePr?.checksStatus === "success"
       ? "passed"
-      : pr.checksStatus === "failure"
+      : visiblePr?.checksStatus === "failure"
         ? "failed"
         : "running";
 
+  const nodes: Array<{ key: string; node: React.ReactNode }> = [];
+
+  if (visibleBranch) {
+    nodes.push({
+      key: "branch",
+      node: (
+        <View style={styles.metaItem}>
+          <Icon name="GitBranch" size={PASEO_ICON_SIZE.xs} color={colors.foregroundMuted} />
+          <Text style={[styles.metaBranchText, { color: colors.foregroundMuted }]} numberOfLines={1}>
+            {visibleBranch}
+          </Text>
+        </View>
+      ),
+    });
+  }
+
+  if (visiblePr) {
+    nodes.push({
+      key: "pr",
+      node: (
+        <View onPointerEnter={() => setPrHovered(true)} onPointerLeave={() => setPrHovered(false)}>
+          <Pressable
+            accessibilityLabel={`Open pull request #${visiblePr.number}`}
+            onPress={(e) => {
+              e.stopPropagation?.();
+              void openExternalUrl(visiblePr.url);
+            }}
+            style={styles.prBadge}
+          >
+            <Icon
+              name={prHovered ? "ExternalLink" : prIconName}
+              size={PASEO_ICON_SIZE.xs}
+              color={prHovered ? colors.foreground : prColor}
+            />
+            <Text
+              style={[
+                styles.metaText,
+                { color: prHovered ? colors.foreground : colors.foregroundMuted },
+              ]}
+            >
+              {visiblePr.number}
+            </Text>
+          </Pressable>
+        </View>
+      ),
+    });
+  }
+
+  if (showChecks) {
+    nodes.push({
+      key: "checks",
+      node: (
+        <View style={styles.checkBadge}>
+          <Icon name={checkIconName} size={PASEO_ICON_SIZE.xs} color={checkColor} />
+          {checksDisplay === "iconAndText" ? (
+            <Text style={[styles.metaText, { color: checkColor }]}>{checkLabel}</Text>
+          ) : null}
+        </View>
+      ),
+    });
+  }
+
+  if (visibleLabels.length > 0) {
+    nodes.push({
+      key: "labels",
+      node: (
+        <View style={styles.metaLabelsRow}>
+          {visibleLabels.slice(0, 3).map((lbl) => (
+            <View
+              key={lbl}
+              style={[
+                styles.labelChip,
+                { backgroundColor: colors.surface2, borderColor: colors.border },
+              ]}
+            >
+              <Text style={[styles.labelChipText, { color: colors.foregroundMuted }]} numberOfLines={1}>
+                {lbl}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ),
+    });
+  }
+
   return (
     <View style={styles.metaRow}>
-      <View onPointerEnter={() => setPrHovered(true)} onPointerLeave={() => setPrHovered(false)}>
-        <Pressable
-          accessibilityLabel={`Open pull request #${pr.number}`}
-          onPress={(e) => {
-            e.stopPropagation?.();
-            void openExternalUrl(pr.url);
-          }}
-          style={styles.prBadge}
-        >
-          <Icon
-            name={prHovered ? "ExternalLink" : prIconName}
-            size={PASEO_ICON_SIZE.xs}
-            color={prHovered ? colors.foreground : prColor}
-          />
-          <Text
-            style={[
-              styles.metaText,
-              { color: prHovered ? colors.foreground : colors.foregroundMuted },
-            ]}
-          >
-            {pr.number}
-          </Text>
-        </Pressable>
-      </View>
-
-      {showChecks ? (
-        <>
-          <Text style={[styles.metaSep, { color: colors.foregroundMuted }]}>·</Text>
-          <View style={styles.checkBadge}>
-            <Icon name={checkIconName} size={PASEO_ICON_SIZE.xs} color={checkColor} />
-            {checksDisplay === "iconAndText" ? (
-              <Text style={[styles.metaText, { color: checkColor }]}>{checkLabel}</Text>
-            ) : null}
-          </View>
-        </>
-      ) : null}
+      {nodes.map((entry, idx) => (
+        <Fragment key={entry.key}>
+          {idx > 0 ? <Text style={[styles.metaSep, { color: colors.foregroundMuted }]}>·</Text> : null}
+          {entry.node}
+        </Fragment>
+      ))}
     </View>
   );
 }
@@ -279,11 +420,15 @@ interface MoveGroupTarget {
 function WorkspaceRow({
   workspaceRef,
   active,
+  indented,
   pr,
   titleSource,
+  showBranch,
   showPullRequest,
+  showLabels,
   checksDisplay,
-  showDiff,
+  trailing,
+  showBackground,
   navigation,
   theme,
   onOpenMenu,
@@ -292,11 +437,15 @@ function WorkspaceRow({
 }: {
   workspaceRef: WorkspaceRef;
   active: boolean;
+  indented: boolean;
   pr: WorkspacePrInfo | null;
   titleSource: TitleSource;
+  showBranch: boolean;
   showPullRequest: boolean;
+  showLabels: boolean;
   checksDisplay: ChecksDisplay;
-  showDiff: boolean;
+  trailing: TrailingDisplay;
+  showBackground: boolean;
   navigation: PluginSidebarViewProps["navigation"];
   theme: PluginSidebarViewProps["theme"];
   onOpenMenu: (menu: ContextMenuState) => void;
@@ -308,16 +457,25 @@ function WorkspaceRow({
   const toast = useToast();
   const [hovered, setHovered] = useState(false);
 
-  if (!ws || ws.background) return null;
+  if (!ws || (!showBackground && ws.background)) return null;
 
   const colors = theme.colors;
+  const isArchiving = Boolean(ws.archivingAt);
   const label =
     titleSource === "branch"
       ? ws.branch?.trim() || ws.title?.trim() || ws.name
       : ws.title?.trim() || ws.branch?.trim() || ws.name;
-  const timeText = formatCompactTime(ws.lastPromptAt ?? ws.createdAt);
-  const hasDiff =
-    showDiff && ws.diffStat && (ws.diffStat.additions > 0 || ws.diffStat.deletions > 0);
+  const metaBranch =
+    showBranch &&
+    titleSource === "title" &&
+    ws.branch?.trim() &&
+    ws.branch.trim() !== label
+      ? ws.branch.trim()
+      : null;
+  const timestampIso = ws.statusEnteredAt ?? ws.lastPromptAt ?? ws.createdAt;
+  const hasDiff = Boolean(
+    ws.diffStat && (ws.diffStat.additions > 0 || ws.diffStat.deletions > 0),
+  );
   const rowBg = active ? colors.surface2 : hovered ? colors.surface1 : colors.surface0;
 
   const buildMenuItems = (): ContextMenuItem[] => {
@@ -416,17 +574,20 @@ function WorkspaceRow({
 
   return (
     <ContextMenuArea
-      onContextMenu={openContextAt}
+      onContextMenu={isArchiving ? undefined : openContextAt}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
       <Pressable
+        disabled={isArchiving}
         onPress={() => navigation.openWorkspace(workspaceRef)}
         onLongPress={() => openContextAt(16, 120)}
         style={({ pressed }) => [
           styles.workspaceRow,
+          indented && styles.workspaceRowIndented,
           active && { backgroundColor: colors.surface2 },
-          !active && hovered && { backgroundColor: colors.surface1 },
+          !active && hovered && !isArchiving && { backgroundColor: colors.surface1 },
+          isArchiving && { opacity: 0.55 },
           pressed && { opacity: 0.8 },
         ]}
       >
@@ -446,46 +607,52 @@ function WorkspaceRow({
               >
                 {label}
               </Text>
-              {!hovered ? (
-                <View style={styles.workspaceTrailingStatic}>
-                  {ws.pinnedAt ? (
-                    <Icon name="Pin" size={11} color={colors.foregroundMuted} />
-                  ) : null}
-                  {timeText ? (
-                    <Text
-                      style={[styles.timeText, { color: colors.foregroundMuted }]}
-                      numberOfLines={1}
-                    >
-                      {timeText}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
+              <View style={styles.workspaceTrailingStatic}>
+                {isArchiving ? (
+                  <Text style={[styles.archivingText, { color: colors.foregroundMuted }]}>
+                    Archiving…
+                  </Text>
+                ) : (
+                  <>
+                    {ws.pinnedAt ? (
+                      <Icon name="Pin" size={11} color={colors.foregroundMuted} />
+                    ) : null}
+                    {trailing === "timestamp" ? (
+                      <CompactTimestamp iso={timestampIso} color={colors.foregroundMuted} />
+                    ) : trailing === "diff" && hasDiff ? (
+                      <View style={styles.diffRow}>
+                        {ws.diffStat!.additions > 0 ? (
+                          <Text style={[styles.diffText, { color: colors.statusSuccess }]}>
+                            +{ws.diffStat!.additions}
+                          </Text>
+                        ) : null}
+                        {ws.diffStat!.deletions > 0 ? (
+                          <Text style={[styles.diffText, { color: colors.statusDanger }]}>
+                            -{ws.diffStat!.deletions}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </>
+                )}
+              </View>
             </View>
 
-            {showPullRequest && pr ? (
-              <WorkspacePrMetaRow pr={pr} checksDisplay={checksDisplay} colors={colors} />
-            ) : null}
-
-            {hasDiff ? (
-              <View style={styles.diffRow}>
-                {ws.diffStat!.additions > 0 ? (
-                  <Text style={[styles.diffText, { color: colors.statusSuccess }]}>
-                    +{ws.diffStat!.additions}
-                  </Text>
-                ) : null}
-                {ws.diffStat!.deletions > 0 ? (
-                  <Text style={[styles.diffText, { color: colors.statusDanger }]}>
-                    -{ws.diffStat!.deletions}
-                  </Text>
-                ) : null}
-              </View>
-            ) : null}
+            <WorkspaceMetaRow
+              branch={metaBranch}
+              pr={pr}
+              labels={ws.labels}
+              showBranch={showBranch}
+              showPullRequest={showPullRequest}
+              showLabels={showLabels}
+              checksDisplay={checksDisplay}
+              colors={colors}
+            />
           </View>
         </View>
 
         {/* Paseo-style trailing action scrim + Archive / More overlay on hover */}
-        {hovered ? (
+        {hovered && !isArchiving ? (
           <View style={styles.trailingOverlayWrap} pointerEvents="box-none">
             <View style={[styles.trailingScrim, scrimWebStyle]} pointerEvents="none" />
             <View style={styles.trailingOverlayButtons}>
@@ -529,15 +696,22 @@ function ProjectSection({
   projectRef,
   projectId,
   shortName,
+  rootPath,
   groupName,
   iconUri,
+  topIndicator,
   workspaceRefs,
   prByWorkspaceId,
   titleSource,
+  showBranch,
   showPullRequest,
+  showLabels,
   checksDisplay,
-  showDiff,
+  trailing,
+  showBackground,
   collapsed,
+  selected,
+  onSelectProject,
   compact,
   canMoveUp,
   canMoveDown,
@@ -559,15 +733,22 @@ function ProjectSection({
   projectRef: ProjectRef;
   projectId: string;
   shortName: string;
+  rootPath: string;
   groupName: string;
   iconUri?: string;
+  topIndicator: WorkspaceIndicator;
   workspaceRefs: readonly WorkspaceRef[];
   prByWorkspaceId: Readonly<Record<string, WorkspacePrInfo>>;
   titleSource: TitleSource;
+  showBranch: boolean;
   showPullRequest: boolean;
+  showLabels: boolean;
   checksDisplay: ChecksDisplay;
-  showDiff: boolean;
+  trailing: TrailingDisplay;
+  showBackground: boolean;
   collapsed: boolean;
+  selected: boolean;
+  onSelectProject: () => void;
   compact: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -593,6 +774,7 @@ function ProjectSection({
   theme: PluginSidebarViewProps["theme"];
 }) {
   const colors = theme.colors;
+  const toast = useToast();
   const isTouch = compact || Platform.OS !== "web";
   const [hovered, setHovered] = useState(false);
   const [emptyHovered, setEmptyHovered] = useState(false);
@@ -600,6 +782,7 @@ function ProjectSection({
   const headerRef = useRef<View | null>(null);
 
   const isDraggingSelf = activeDrag?.kind === "project" && activeDrag.projectId === projectId;
+  const projectRowBg = selected ? colors.surface2 : hovered ? colors.surface1 : colors.surface0;
 
   useWebDragAndDrop({
     ref: headerRef,
@@ -630,7 +813,10 @@ function ProjectSection({
         id: "new-ws",
         label: "New workspace",
         icon: "Plus",
-        onPress: () => navigation.openProject(projectRef),
+        onPress: () => {
+          onSelectProject();
+          navigation.openProject(projectRef);
+        },
       },
       {
         id: "toggle",
@@ -669,11 +855,25 @@ function ProjectSection({
       });
     }
 
+    if (rootPath) {
+      items.push({
+        id: "copy-project-path",
+        label: "Copy path",
+        icon: "Copy",
+        separatorBefore: true,
+        onPress: () => {
+          void copyText(rootPath)
+            .then(() => toast.show("Copied project path", { variant: "info" }))
+            .catch(() => toast.error("Could not copy path"));
+        },
+      });
+    }
+
     items.push({
       id: "hide",
       label: "Hide project from sidebar",
       icon: "EyeOff",
-      separatorBefore: true,
+      separatorBefore: !rootPath,
       onPress: () => onHideProject(projectId),
     });
 
@@ -697,7 +897,8 @@ function ProjectSection({
           onLongPress={() => openProjectMenu(16, 120)}
           style={[
             styles.projectHeaderRow,
-            hovered && { backgroundColor: colors.surface1 },
+            selected && { backgroundColor: colors.surface2 },
+            !selected && hovered && { backgroundColor: colors.surface1 },
             isDraggingSelf && styles.draggingRow,
           ]}
         >
@@ -712,13 +913,19 @@ function ProjectSection({
               </View>
             ) : (
               <View style={styles.projectIconSlot}>
-                <ProjectAvatar name={shortName} iconUri={iconUri} />
+                <ProjectIconWithStatusBadge
+                  indicator={collapsed ? topIndicator : null}
+                  backdropColor={projectRowBg}
+                  colors={colors}
+                >
+                  <ProjectAvatar name={shortName} iconUri={iconUri} />
+                </ProjectIconWithStatusBadge>
               </View>
             )}
             <Text
               style={[
                 styles.projectTitle,
-                { color: hovered ? colors.foreground : colors.foregroundMuted },
+                { color: hovered || selected ? colors.foreground : colors.foregroundMuted },
               ]}
               numberOfLines={1}
             >
@@ -740,6 +947,7 @@ function ProjectSection({
                 colors={colors}
                 onPress={(e) => {
                   e.stopPropagation?.();
+                  onSelectProject();
                   navigation.openProject(projectRef);
                 }}
               />
@@ -773,11 +981,15 @@ function ProjectSection({
                 key={wsRef.key}
                 workspaceRef={wsRef}
                 active={activeWorkspaceKey === wsRef.key}
+                indented={true}
                 pr={prByWorkspaceId[wsRef.id] ?? null}
                 titleSource={titleSource}
+                showBranch={showBranch}
                 showPullRequest={showPullRequest}
+                showLabels={showLabels}
                 checksDisplay={checksDisplay}
-                showDiff={showDiff}
+                trailing={trailing}
+                showBackground={showBackground}
                 navigation={navigation}
                 theme={theme}
                 onOpenMenu={onOpenMenu}
@@ -792,7 +1004,10 @@ function ProjectSection({
             onPointerLeave={() => setEmptyHovered(false)}
           >
             <Pressable
-              onPress={() => navigation.openProject(projectRef)}
+              onPress={() => {
+                onSelectProject();
+                navigation.openProject(projectRef);
+              }}
               style={({ pressed }) => [
                 styles.emptyNewWsRow,
                 emptyHovered && { backgroundColor: colors.surface1 },
@@ -1401,7 +1616,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   const pinnedWorkspaceRefs = useMemo(() => {
     const list = workspaceRefs.filter((ref) => {
       const m = workspaceMeta[ref.key];
-      if (!m || m.background || !m.pinned) return false;
+      if (!m || (!deviceState.showBackground && m.background) || !m.pinned) return false;
       const proj = projectMeta[m.projectKey];
       if (proj) {
         if (hiddenProjects.has(proj.id)) return false;
@@ -1418,6 +1633,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     projectMeta,
     hiddenProjects,
     filteredProjects,
+    deviceState.showBackground,
     statusFilter,
     query,
     sortWorkspaceRefs,
@@ -1427,7 +1643,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     const wsByProject = new Map<string, WorkspaceRef[]>();
     for (const ref of workspaceRefs) {
       const m = workspaceMeta[ref.key];
-      if (!m || m.background) continue;
+      if (!m || (!deviceState.showBackground && m.background)) continue;
       if (!matchesStatusFilter(statusFilter, m.indicator, m.pinned)) continue;
       if (query && !m.searchable.includes(query)) {
         const proj = projectMeta[m.projectKey];
@@ -1520,6 +1736,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     config,
     filteredProjects,
     hiddenProjects,
+    deviceState.showBackground,
     statusFilter,
     query,
     sortWorkspaceRefs,
@@ -1717,6 +1934,12 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   };
 
   const activeWorkspaceKey = active.workspace?.key ?? null;
+  const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeWorkspaceKey) setSelectedProjectKey(null);
+  }, [activeWorkspaceKey]);
+  const effectiveTrailing: TrailingDisplay =
+    deviceState.trailing === "timestamp" && deviceState.showDiff ? "diff" : deviceState.trailing;
 
   return (
     <TooltipProvider theme={theme}>
@@ -1812,27 +2035,40 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
           {pinnedWorkspaceRefs.length > 0 ? (
             <View style={[styles.pinnedSection, { borderBottomColor: colors.border }]}>
-              <Text style={[styles.pinnedHeading, { color: colors.foregroundMuted }]}>Pinned</Text>
-              {pinnedWorkspaceRefs.map((ref) => (
-                <WorkspaceRow
-                  key={`pin:${ref.key}`}
-                  workspaceRef={ref}
-                  active={activeWorkspaceKey === ref.key}
-                  pr={prByWorkspaceId[ref.id] ?? null}
-                  titleSource={deviceState.titleSource}
-                  showPullRequest={deviceState.showPullRequest}
-                  checksDisplay={deviceState.checksDisplay}
-                  showDiff={deviceState.showDiff}
-                  navigation={navigation}
-                  theme={theme}
-                  onOpenMenu={setContextMenu}
-                  onRequestRename={(t) => {
-                    setRenameTarget(t);
-                    setRenameInput(t.currentTitle);
-                  }}
-                  onRequestArchive={setArchiveTarget}
-                />
-              ))}
+              <CollapsibleSectionHeading
+                title="Pinned"
+                collapsed={deviceState.collapsedPinned}
+                onToggle={() =>
+                  updateDeviceState({ collapsedPinned: !deviceState.collapsedPinned })
+                }
+                colors={colors}
+              />
+              {!deviceState.collapsedPinned
+                ? pinnedWorkspaceRefs.map((ref) => (
+                    <WorkspaceRow
+                      key={`pin:${ref.key}`}
+                      workspaceRef={ref}
+                      active={activeWorkspaceKey === ref.key}
+                      indented={false}
+                      pr={prByWorkspaceId[ref.id] ?? null}
+                      titleSource={deviceState.titleSource}
+                      showBranch={deviceState.showBranch}
+                      showPullRequest={deviceState.showPullRequest}
+                      showLabels={deviceState.showLabels}
+                      checksDisplay={deviceState.checksDisplay}
+                      trailing={effectiveTrailing}
+                      showBackground={deviceState.showBackground}
+                      navigation={navigation}
+                      theme={theme}
+                      onOpenMenu={setContextMenu}
+                      onRequestRename={(t) => {
+                        setRenameTarget(t);
+                        setRenameInput(t.currentTitle);
+                      }}
+                      onRequestArchive={setArchiveTarget}
+                    />
+                  ))
+                : null}
             </View>
           ) : null}
 
@@ -1907,15 +2143,22 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                         projectRef={proj.projectRef}
                         projectId={proj.id}
                         shortName={proj.shortName}
+                        rootPath={proj.rootPath}
                         groupName={group.name}
                         iconUri={iconsByProjectId[proj.id]}
+                        topIndicator={proj.topIndicator}
                         workspaceRefs={proj.workspaceRefs}
                         prByWorkspaceId={prByWorkspaceId}
                         titleSource={deviceState.titleSource}
+                        showBranch={deviceState.showBranch}
                         showPullRequest={deviceState.showPullRequest}
+                        showLabels={deviceState.showLabels}
                         checksDisplay={deviceState.checksDisplay}
-                        showDiff={deviceState.showDiff}
+                        trailing={effectiveTrailing}
+                        showBackground={deviceState.showBackground}
                         collapsed={!query && statusFilter === "all" && collapsedProjects.has(proj.id)}
+                        selected={selectedProjectKey === proj.projectRef.key && !activeWorkspaceKey}
+                        onSelectProject={() => setSelectedProjectKey(proj.projectRef.key)}
                         compact={layout.compact}
                         canMoveUp={projIdx > 0}
                         canMoveDown={projIdx < group.projects.length - 1}
@@ -2202,12 +2445,18 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: PASEO_SPACING[0.5],
   },
+  sectionHeadingBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: PASEO_SPACING[2],
+    paddingVertical: PASEO_SPACING[1],
+    userSelect: "none",
+  },
   pinnedHeading: {
     fontFamily: PASEO_UI_FONT_FAMILY,
     fontSize: PASEO_FONT_SIZE.sm,
     fontWeight: "500",
-    paddingHorizontal: PASEO_SPACING[2],
-    paddingBottom: PASEO_SPACING[1],
   },
   groupBlock: {
     gap: PASEO_SPACING[1],
@@ -2335,6 +2584,9 @@ const styles = StyleSheet.create({
     userSelect: "none",
     overflow: "hidden",
   },
+  workspaceRowIndented: {
+    paddingLeft: PASEO_SPACING[2] + PASEO_SPACING[2],
+  },
   workspaceMain: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -2410,17 +2662,55 @@ const styles = StyleSheet.create({
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    flexWrap: "nowrap",
+    gap: 5,
+    minWidth: 0,
+  },
+  metaItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  metaBranchText: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.sm,
+    lineHeight: 16,
+    fontWeight: "400",
+    flexShrink: 1,
   },
   prBadge: {
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
+    flexShrink: 0,
   },
   checkBadge: {
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
+    flexShrink: 0,
+  },
+  metaLabelsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  labelChip: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: PASEO_RADIUS.sm + 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 80,
+  },
+  labelChipText: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: 10.5,
+    lineHeight: 13,
+    fontWeight: "400",
   },
   metaText: {
     fontFamily: PASEO_UI_FONT_FAMILY,
@@ -2434,15 +2724,24 @@ const styles = StyleSheet.create({
     fontSize: PASEO_FONT_SIZE.sm,
     lineHeight: 16,
     opacity: 0.65,
+    flexShrink: 0,
+  },
+  archivingText: {
+    fontFamily: PASEO_UI_FONT_FAMILY,
+    fontSize: PASEO_FONT_SIZE.sm,
+    lineHeight: PASEO_TITLE_LINE_HEIGHT,
+    fontWeight: "500",
   },
   diffRow: {
     flexDirection: "row",
-    gap: 6,
+    alignItems: "center",
+    gap: 4,
+    height: PASEO_TITLE_LINE_HEIGHT,
   },
   diffText: {
     fontFamily: PASEO_UI_FONT_FAMILY,
     fontSize: PASEO_FONT_SIZE.sm,
-    lineHeight: 16,
+    lineHeight: PASEO_TITLE_LINE_HEIGHT,
     fontWeight: "400",
     fontVariant: ["tabular-nums"],
   },
@@ -2451,7 +2750,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: PASEO_SPACING[2],
-    paddingHorizontal: PASEO_SPACING[2],
+    paddingLeft: PASEO_SPACING[2] + PASEO_SPACING[2],
+    paddingRight: PASEO_SPACING[2],
     paddingVertical: PASEO_SPACING[2],
     borderRadius: PASEO_RADIUS.lg,
     userSelect: "none",

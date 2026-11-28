@@ -2,11 +2,12 @@
  * Exact port of Paseo's animated `StatusRing` and `WorkspaceStatusIndicator`
  * (`packages/app/src/components/status-ring/` and `sidebar-workspace-row-content.tsx`).
  */
-import { memo, useCallback, useLayoutEffect, useRef } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, StyleSheet, Text, View, type View as NativeView } from "react-native";
 import type { PluginTheme, WorkspaceIndicator } from "@getpaseo/plugin";
 import {
   getPaseoStatusDotPalette,
+  PASEO_ICON_SIZE,
   PASEO_RADIUS,
   PASEO_STATUS_ALERT_SIZE,
   PASEO_STATUS_FILLED_DOT_SIZE,
@@ -21,6 +22,9 @@ const STATUS_RING_FRAME_SIZE = STATUS_RING_SIZE + STATUS_RING_HALO_INSET * 2;
 const STATUS_RING_TRACK_OPACITY = 0.3;
 const STATUS_RING_HEAD_OPACITY = 0.9;
 const STATUS_RING_PERIOD_MS = 900;
+const PROJECT_BADGE_SIZE = 12;
+const PROJECT_BADGE_OFFSET = -4;
+const PROJECT_RING_OFFSET = PROJECT_BADGE_OFFSET - (STATUS_RING_FRAME_SIZE - PROJECT_BADGE_SIZE) / 2;
 
 interface AnimatableElement {
   animate?: (
@@ -125,7 +129,83 @@ export const WorkspaceStatusGlyph = memo(function WorkspaceStatusGlyph({
   );
 });
 
+/**
+ * Matches Paseo's `ProjectStatusIndicator` (`packages/app/src/components/sidebar/project-leading-visual.tsx`):
+ * renders the project icon with a bottom-right corner status badge knocked out in the row's backdrop color
+ * when the project is collapsed and has an active workspace.
+ */
+export const ProjectIconWithStatusBadge = memo(function ProjectIconWithStatusBadge({
+  indicator,
+  backdropColor,
+  colors,
+  children,
+}: {
+  indicator: WorkspaceIndicator | null;
+  backdropColor: string;
+  colors: PluginTheme["colors"];
+  children: ReactNode;
+}) {
+  const palette = getPaseoStatusDotPalette(colors);
+
+  return (
+    <View style={styles.projectIconBox}>
+      {children}
+      {indicator && indicator !== "done" ? (
+        indicator === "running" ? (
+          <View style={styles.projectRingAnchor} pointerEvents="none">
+            <StatusRing color={palette.running} backdropColor={backdropColor} />
+          </View>
+        ) : (
+          <View
+            style={[styles.projectStatusBadge, { backgroundColor: backdropColor }]}
+            pointerEvents="none"
+          >
+            {indicator === "needs_input" ? (
+              <View style={[styles.alertCircle, { backgroundColor: palette.warning }]}>
+                <Text style={[styles.alertExclamation, { color: colors.surface0 }]}>!</Text>
+              </View>
+            ) : (
+              <View
+                style={[
+                  styles.filledDot,
+                  {
+                    backgroundColor:
+                      indicator === "failed" ? palette.danger : palette.success,
+                  },
+                ]}
+              />
+            )}
+          </View>
+        )
+      ) : null}
+    </View>
+  );
+});
+
 const styles = StyleSheet.create({
+  projectIconBox: {
+    position: "relative",
+    width: PASEO_ICON_SIZE.md,
+    height: PASEO_ICON_SIZE.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  projectStatusBadge: {
+    position: "absolute",
+    right: PROJECT_BADGE_OFFSET,
+    bottom: PROJECT_BADGE_OFFSET,
+    width: PROJECT_BADGE_SIZE,
+    height: PROJECT_BADGE_SIZE,
+    borderRadius: PASEO_RADIUS.full,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  projectRingAnchor: {
+    position: "absolute",
+    right: PROJECT_RING_OFFSET,
+    bottom: PROJECT_RING_OFFSET,
+  },
   ringFrame: {
     width: STATUS_RING_FRAME_SIZE,
     height: STATUS_RING_FRAME_SIZE,

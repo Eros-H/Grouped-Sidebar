@@ -65,11 +65,17 @@ export const ChecksDisplaySchema = z.enum(["iconAndText", "icon", "none"]);
 
 export type ChecksDisplay = z.infer<typeof ChecksDisplaySchema>;
 
+export const TrailingDisplaySchema = z.enum(["timestamp", "diff", "none"]);
+
+export type TrailingDisplay = z.infer<typeof TrailingDisplaySchema>;
+
 export const SidebarDeviceStateSchema = z.object({
   /** Group keys that are currently collapsed on this device. */
   collapsedGroups: z.array(z.string()).default([]),
   /** Project IDs that are currently collapsed on this device. */
   collapsedProjects: z.array(z.string()).default([]),
+  /** Whether the Pinned section is collapsed on this device. */
+  collapsedPinned: z.boolean().default(false),
   /** Project IDs explicitly included in the project filter (empty = show all projects). */
   filteredProjects: z.array(z.string()).default([]),
   /** Project IDs hidden from the sidebar on this device. */
@@ -80,11 +86,19 @@ export const SidebarDeviceStateSchema = z.object({
   sortBy: SortBySchema.default("recent"),
   /** Primary workspace label source (matching Paseo's Title / Branch preference). */
   titleSource: TitleSourceSchema.default("title"),
+  /** Show branch name on the meta row when titleSource is "title". */
+  showBranch: z.boolean().default(false),
   /** Show PR number + state icon under workspace title. */
   showPullRequest: z.boolean().default(true),
+  /** Show workspace labels on the meta row. */
+  showLabels: z.boolean().default(true),
   /** How CI check status is displayed next to the PR badge. */
   checksDisplay: ChecksDisplaySchema.default("iconAndText"),
-  /** Show diff +N -M counts on workspace rows. */
+  /** Trailing slot choice on workspace rows (matching Paseo's Timestamp / Diff / None). */
+  trailing: TrailingDisplaySchema.default("timestamp"),
+  /** Show background workspaces (matching Paseo's Display -> Show background). */
+  showBackground: z.boolean().default(false),
+  /** Legacy flag retained for backwards compatibility with v0.3 settings. */
   showDiff: z.boolean().default(false),
 });
 

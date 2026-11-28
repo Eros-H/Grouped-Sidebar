@@ -370,9 +370,23 @@ export function DisplayPreferencesPopover({
     }
 
     if (page === "show") {
+      const toggleTrailing = (choice: "timestamp" | "diff") => {
+        onUpdateDevice({
+          trailing: deviceState.trailing === choice ? "none" : choice,
+          showDiff: false,
+        });
+      };
+
       return (
         <View>
           <PageHeader title="Show on rows" onBack={() => setPage("root")} colors={colors} />
+          <CheckOptionRow
+            label="Branch"
+            icon="GitBranch"
+            selected={deviceState.showBranch}
+            onPress={() => onUpdateDevice({ showBranch: !deviceState.showBranch })}
+            colors={colors}
+          />
           <CheckOptionRow
             label="Pull request"
             icon="GitPullRequest"
@@ -381,13 +395,12 @@ export function DisplayPreferencesPopover({
             colors={colors}
           />
           <CheckOptionRow
-            label="Diff stats"
-            icon="Diff"
-            selected={deviceState.showDiff}
-            onPress={() => onUpdateDevice({ showDiff: !deviceState.showDiff })}
+            label="Labels"
+            icon="Tag"
+            selected={deviceState.showLabels}
+            onPress={() => onUpdateDevice({ showLabels: !deviceState.showLabels })}
             colors={colors}
           />
-          <View style={[styles.separator, { backgroundColor: colors.border }]} />
           <SubTriggerRow
             label="Checks"
             value={CHECKS_LABELS[deviceState.checksDisplay]}
@@ -396,10 +409,32 @@ export function DisplayPreferencesPopover({
           />
           <View style={[styles.separator, { backgroundColor: colors.border }]} />
           <CheckOptionRow
+            label="Timestamp"
+            icon="Clock"
+            selected={deviceState.trailing === "timestamp"}
+            onPress={() => toggleTrailing("timestamp")}
+            colors={colors}
+          />
+          <CheckOptionRow
+            label="Diff stats"
+            icon="Diff"
+            selected={deviceState.trailing === "diff"}
+            onPress={() => toggleTrailing("diff")}
+            colors={colors}
+          />
+          <View style={[styles.separator, { backgroundColor: colors.border }]} />
+          <CheckOptionRow
             label="Empty projects"
             icon="Folder"
             selected={config.showEmptyProjects}
             onPress={() => onUpdateConfig({ showEmptyProjects: !config.showEmptyProjects })}
+            colors={colors}
+          />
+          <CheckOptionRow
+            label="Background workspaces"
+            icon="Layers"
+            selected={deviceState.showBackground}
+            onPress={() => onUpdateDevice({ showBackground: !deviceState.showBackground })}
             colors={colors}
           />
           <CheckOptionRow
