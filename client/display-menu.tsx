@@ -507,7 +507,7 @@ export function DisplayPreferencesPopover({
     });
   };
 
-  const renderSubPage = (pageId: SubPageId, isSheet: boolean) => {
+  const renderSubPage = (pageId: SubPageId, isSheet: boolean, maxSurfaceHeight?: number) => {
     if (pageId === "sort") {
       return (
         <View>
@@ -669,11 +669,15 @@ export function DisplayPreferencesPopover({
     }
 
     // Projects filter — Paseo's subtle trailing checkmarks, real project avatars, and checkable company groups
+    // Reserve ~49px for the pinned "All projects" row + separator + surface vertical padding so the
+    // ScrollView always terminates cleanly inside the viewport and scrolls smoothly to the last company.
     const { vh } = getViewport();
-    const listMaxHeight = isSheet ? 380 : Math.max(240, vh - 120);
+    const listMaxHeight = isSheet
+      ? 380
+      : Math.max(140, (maxSurfaceHeight ?? vh - VIEWPORT_PAD * 2) - 52);
 
     return (
-      <View>
+      <View style={styles.projectsPageWrap}>
         <MenuItemRow onPress={toggleAllProjects} colors={colors}>
           <Text style={[styles.itemText, { color: colors.foreground }]} numberOfLines={1}>
             All projects
@@ -691,6 +695,7 @@ export function DisplayPreferencesPopover({
 
         <ScrollView
           style={{ maxHeight: listMaxHeight }}
+          contentContainerStyle={styles.projectScrollContent}
           showsVerticalScrollIndicator={false}
         >
           {groupedProjects.map(({ group, items }, idx) => {
@@ -925,11 +930,14 @@ export function DisplayPreferencesPopover({
     sub1RightCandidate + sub1Width + VIEWPORT_PAD <= vw
       ? sub1RightCandidate
       : Math.max(VIEWPORT_PAD, rootLeft - sub1Width + SUBMENU_OVERLAP);
-  const sub1EstHeight = activeSub1 === "projects" ? Math.min(vh - 48, 520) : 260;
+  const sub1MaxSurfaceHeight = Math.max(220, vh - VIEWPORT_PAD * 2);
+  const sub1DesiredHeight =
+    activeSub1 === "projects" ? Math.min(sub1MaxSurfaceHeight, 620) : 280;
   const clampedSub1Top = Math.max(
     VIEWPORT_PAD,
-    Math.min(sub1Top || rootTop, vh - sub1EstHeight - VIEWPORT_PAD),
+    Math.min(sub1Top || rootTop, vh - sub1DesiredHeight - VIEWPORT_PAD),
   );
+  const sub1AvailableHeight = Math.max(180, vh - clampedSub1Top - VIEWPORT_PAD);
 
   const sub2RightCandidate = sub1Left + sub1Width - SUBMENU_OVERLAP;
   const sub2Left =
@@ -974,12 +982,13 @@ export function DisplayPreferencesPopover({
                 width: sub1Width,
                 left: sub1Left,
                 top: clampedSub1Top,
+                maxHeight: sub1AvailableHeight,
                 backgroundColor: colors.surface1,
                 borderColor: colors.border,
               },
             ]}
           >
-            {renderSubPage(activeSub1, false)}
+            {renderSubPage(activeSub1, false, sub1AvailableHeight)}
           </View>
         ) : null}
 
@@ -999,7 +1008,7 @@ export function DisplayPreferencesPopover({
               },
             ]}
           >
-            {renderSubPage(activeSub2, false)}
+            {renderSubPage(activeSub2, false, vh - clampedSub2Top - VIEWPORT_PAD)}
           </View>
         ) : null}
       </View>
@@ -1024,6 +1033,13 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     elevation: 10,
     overflow: "hidden",
+  },
+  projectsPageWrap: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  projectScrollContent: {
+    paddingBottom: PASEO_SPACING[1],
   },
   // Exact Paseo `MenuItem` tokens (`packages/app/src/components/ui/menu/menu-item.tsx`)
   menuItem: {
