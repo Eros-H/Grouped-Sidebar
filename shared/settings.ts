@@ -1,0 +1,55 @@
+import { defineSettings } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const GroupRuleSchema = z.object({
+  /** Substring or path segment matched case-insensitively against rootPath or displayName. */
+  match: z.string().min(1),
+  /** Target accordion group name. */
+  group: z.string().min(1),
+});
+
+export type GroupRule = z.infer<typeof GroupRuleSchema>;
+
+export const SidebarConfigSchema = z.object({
+  /** Strip redundant "<Group> · " prefix from project names inside accordions. */
+  stripGroupPrefix: z.boolean().default(true),
+  /** Show projects that currently have zero open workspaces. */
+  showEmptyProjects: z.boolean().default(true),
+  /** Default group name for projects that match no prefix, folder, or custom rule. */
+  defaultGroup: z.string().min(1).default("Personal"),
+  /** Preferred ordering of company/group accordions (unlisted groups follow alphabetically). */
+  groupOrder: z.array(z.string()).default(["Personal", "Bioflore", "Marcelo", "Titan", "LookUp", "Lacrux", "Paseo"]),
+  /** Explicit projectId -> group name overrides. */
+  projectGroups: z.record(z.string(), z.string()).default({}),
+  /** Additional path/name rules checked before folder heuristics. */
+  rules: z.array(GroupRuleSchema).default([]),
+});
+
+export type SidebarConfig = z.infer<typeof SidebarConfigSchema>;
+
+export const DEFAULT_SIDEBAR_CONFIG: SidebarConfig = SidebarConfigSchema.parse({});
+
+/** Host-scoped settings so company assignments sync across all connected devices. */
+export const sidebarConfigSettings = defineSettings({
+  id: "grouped-sidebar-config",
+  scope: "host",
+  version: 1,
+  schema: SidebarConfigSchema,
+});
+
+export const SidebarDeviceStateSchema = z.object({
+  /** Group keys that are currently collapsed on this device. */
+  collapsedGroups: z.array(z.string()).default([]),
+  /** Project IDs that are currently collapsed on this device. */
+  collapsedProjects: z.array(z.string()).default([]),
+});
+
+export type SidebarDeviceState = z.infer<typeof SidebarDeviceStateSchema>;
+
+/** Device-scoped settings so accordion open/closed state stays independent per device. */
+export const sidebarDeviceSettings = defineSettings({
+  id: "grouped-sidebar-state",
+  scope: "device",
+  version: 1,
+  schema: SidebarDeviceStateSchema,
+});

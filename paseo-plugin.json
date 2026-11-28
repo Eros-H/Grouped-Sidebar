@@ -1,0 +1,9 @@
+{
+  "id": "paseo-grouped-sidebar",
+  "name": "Grouped Sidebar",
+  "description": "Organizes Paseo projects into collapsible company/group accordions with automatic folder and prefix grouping, clean project titles, and rolled-up status indicators.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.1"
+  }
+}
