@@ -187,3 +187,31 @@ export function reorderKeys(
   next.splice(insertAt, 0, movedKey);
   return next;
 }
+
+/** Moves `movedKey` to exact 0-based `targetIndex` within `currentKeys` (appending if absent). */
+export function moveKeyToIndex(
+  currentKeys: readonly string[],
+  movedKey: string,
+  targetIndex: number,
+): string[] {
+  const withoutMoved = currentKeys.filter((k) => k !== movedKey);
+  const clamped = Math.max(0, Math.min(targetIndex, withoutMoved.length));
+  const next = [...withoutMoved];
+  next.splice(clamped, 0, movedKey);
+  return next;
+}
+
+/**
+ * Given sibling midpoints (excluding the dragged item) and the dragged item's live centerY,
+ * returns the 0-based insertion index where the dragged item should land.
+ */
+export function computeVerticalDropIndex(
+  siblingCentersY: readonly number[],
+  dragCenterY: number,
+): number {
+  let index = 0;
+  for (const centerY of siblingCentersY) {
+    if (dragCenterY > centerY) index += 1;
+  }
+  return index;
+}

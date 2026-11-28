@@ -35,6 +35,7 @@ interface WebContextEvent {
 export function ContextMenuArea({
   containerRef,
   onContextMenu,
+  onPointerDown,
   onPointerEnter,
   onPointerLeave,
   style,
@@ -42,21 +43,25 @@ export function ContextMenuArea({
 }: {
   containerRef?: RefObject<View | null>;
   onContextMenu?: (x: number, y: number) => void;
+  onPointerDown?: (e: unknown) => void;
   onPointerEnter?: () => void;
   onPointerLeave?: () => void;
   style?: ViewStyle;
   children: ReactNode;
 }) {
-  const webProps =
-    Platform.OS === "web" && onContextMenu
-      ? ({
-          onContextMenu: (e: WebContextEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onContextMenu(e.clientX, e.clientY);
-          },
-        } as Record<string, unknown>)
-      : {};
+  const webProps: Record<string, unknown> = {};
+  if (Platform.OS === "web") {
+    if (onContextMenu) {
+      webProps.onContextMenu = (e: WebContextEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenu(e.clientX, e.clientY);
+      };
+    }
+    if (onPointerDown) {
+      webProps.onPointerDown = onPointerDown;
+    }
+  }
 
   return (
     <View

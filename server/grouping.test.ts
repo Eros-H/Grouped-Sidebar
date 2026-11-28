@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   compareGroups,
   compareProjectsByOrder,
+  computeVerticalDropIndex,
   inferGroupFromPath,
+  moveKeyToIndex,
   reorderKeys,
   resolveProjectGroup,
   splitPrefixedName,
@@ -88,6 +90,14 @@ test("reorderKeys moves items cleanly before or after target", () => {
   assert.deepEqual(reorderKeys(["a", "b", "c", "d"], "d", "b", "before"), ["a", "d", "b", "c"]);
   assert.deepEqual(reorderKeys(["a", "b", "c", "d"], "a", "c", "after"), ["b", "c", "a", "d"]);
   assert.deepEqual(reorderKeys(["a", "b"], "x", "b", "before"), ["a", "x", "b"]);
+});
+
+test("moveKeyToIndex and computeVerticalDropIndex calculate sortable positions", () => {
+  assert.deepEqual(moveKeyToIndex(["a", "b", "c", "d"], "a", 2), ["b", "c", "a", "d"]);
+  assert.deepEqual(moveKeyToIndex(["a", "b", "c", "d"], "d", 0), ["d", "a", "b", "c"]);
+  assert.equal(computeVerticalDropIndex([100, 200, 300], 50), 0);
+  assert.equal(computeVerticalDropIndex([100, 200, 300], 150), 1);
+  assert.equal(computeVerticalDropIndex([100, 200, 300], 350), 3);
 });
 
 test("detectImageMime identifies PNG and SVG payloads", () => {

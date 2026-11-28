@@ -19,6 +19,7 @@ import { readProjectIconsRpc } from "../shared/contracts";
 import {
   compareGroups,
   compareProjectsByOrder,
+  moveKeyToIndex,
   reorderKeys,
   resolveProjectGroup,
 } from "../shared/grouping";
@@ -43,9 +44,8 @@ import {
 } from "./context-menu";
 import { DisplayPreferencesPopover, type FilterableProject } from "./display-menu";
 import {
-  useWebDragAndDrop,
-  type DragPayload,
-  type DropPlacement,
+  usePointerSortable,
+  type PointerSortableController,
 } from "./drag-reorder";
 import {
   getPaseoStatusDotPalette,
@@ -581,7 +581,7 @@ function WorkspaceRow({
       <Pressable
         disabled={isArchiving}
         onPress={() => navigation.openWorkspace(workspaceRef)}
-        onLongPress={() => openContextAt(16, 120)}
+        onLongPress={Platform.OS === "web" ? undefined : () => openContextAt(16, 120)}
         style={({ pressed }) => [
           styles.workspaceRow,
           indented && styles.workspaceRowIndented,
@@ -695,6 +695,7 @@ function WorkspaceRow({
 function ProjectSection({
   projectRef,
   projectId,
+  projectIndex,
   shortName,
   rootPath,
   groupName,
@@ -715,10 +716,7 @@ function ProjectSection({
   compact,
   canMoveUp,
   canMoveDown,
-  activeDrag,
-  onDragStart,
-  onDragEnd,
-  onDropProjectOnProject,
+  sortable,
   onMoveProjectStep,
   onToggleCollapse,
   onOpenMenu,
@@ -732,6 +730,7 @@ function ProjectSection({
 }: {
   projectRef: ProjectRef;
   projectId: string;
+  projectIndex: number;
   shortName: string;
   rootPath: string;
   groupName: string;
@@ -752,16 +751,7 @@ function ProjectSection({
   compact: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
-  activeDrag: DragPayload | null;
-  onDragStart: (payload: DragPayload) => void;
-  onDragEnd: () => void;
-  onDropProjectOnProject: (
-    draggedProjectId: string,
-    fromGroup: string,
-    targetProjectId: string,
-    targetGroup: string,
-    placement: "before" | "after",
-  ) => void;
+  sortable: PointerSortableController;
   onMoveProjectStep: (groupName: string, projectId: string, delta: -1 | 1) => void;
   onToggleCollapse: () => void;
   onOpenMenu: (menu: ContextMenuState) => void;
@@ -778,33 +768,20 @@ function ProjectSection({
   const isTouch = compact || Platform.OS !== "web";
   const [hovered, setHovered] = useState(false);
   const [emptyHovered, setEmptyHovered] = useState(false);
-  const [dropPlacement, setDropPlacement] = useState<DropPlacement | null>(null);
-  const headerRef = useRef<View | null>(null);
 
-  const isDraggingSelf = activeDrag?.kind === "project" && activeDrag.projectId === projectId;
-  const projectRowBg = selected ? colors.surface2 : hovered ? colors.surface1 : colors.surface0;
+  const isAnyDragging = Boolean(sortable.activeDrag);
+  const isDraggingSelf =
+    sortable.activeDrag?.kind === "project" && sortable.activeDrag.id === projectId;
+  const dragBlockStyle = sortable.getProjectDragStyle(projectId, groupName, projectIndex);
+  const projectRowBg =
+    isDraggingSelf || selected ? colors.surface2 : hovered ? colors.surface1 : colors.surface0;
 
-  useWebDragAndDrop({
-    ref: headerRef,
-    enabled: !compact,
-    dragPayload: { kind: "project", projectId, fromGroup: groupName },
-    activeDrag,
-    onDragStart,
-    onDragEnd,
-    canDrop: (drag) => drag.kind === "project" && drag.projectId !== projectId,
-    resolvePlacement: (_drag, ratioY) => (ratioY < 0.5 ? "before" : "after"),
-    onHoverTarget: setDropPlacement,
-    onDropPayload: (drag, placement) => {
-      if (drag.kind !== "project") return;
-      onDropProjectOnProject(
-        drag.projectId,
-        drag.fromGroup,
-        projectId,
-        groupName,
-        placement === "after" ? "after" : "before",
-      );
+  const setBlockRef = useCallback(
+    (node: View | null) => {
+      sortable.registerProjectBlock(projectId, groupName, node);
     },
-  });
+    [sortable, projectId, groupName],
+  );
 
   const openProjectMenu = (x: number, y: number) => {
     setHovered(false);
@@ -881,29 +858,33 @@ function ProjectSection({
   };
 
   return (
-    <View style={styles.projectBlock}>
-      {dropPlacement === "before" ? (
-        <View style={[styles.dropIndicatorLine, { backgroundColor: colors.foreground }]} />
-      ) : null}
-
+    <View ref={setBlockRef} style={[styles.projectBlock, dragBlockStyle]}>
       <ContextMenuArea
-        containerRef={headerRef}
         onContextMenu={openProjectMenu}
-        onPointerEnter={() => setHovered(true)}
+        onPointerDown={(e) => sortable.startProjectPointerDown(projectId, groupName, e)}
+        onPointerEnter={() => {
+          if (!isAnyDragging) setHovered(true);
+        }}
         onPointerLeave={() => setHovered(false)}
       >
         <Pressable
-          onPress={onToggleCollapse}
-          onLongPress={() => openProjectMenu(16, 120)}
+          onPress={() => {
+            if (sortable.wasDraggingRecently()) return;
+            onToggleCollapse();
+          }}
+          onLongPress={Platform.OS === "web" ? undefined : () => openProjectMenu(16, 120)}
           style={[
             styles.projectHeaderRow,
-            selected && { backgroundColor: colors.surface2 },
-            !selected && hovered && { backgroundColor: colors.surface1 },
-            isDraggingSelf && styles.draggingRow,
+            selected && !isDraggingSelf && { backgroundColor: colors.surface2 },
+            !selected && hovered && !isAnyDragging && { backgroundColor: colors.surface1 },
+            isDraggingSelf && [
+              styles.draggingCard,
+              { backgroundColor: colors.surface2, borderColor: colors.border },
+            ],
           ]}
         >
           <View style={styles.projectHeaderBtn}>
-            {hovered ? (
+            {hovered && !isAnyDragging ? (
               <View style={styles.projectIconSlot}>
                 <Icon
                   name={collapsed ? "ChevronRight" : "ChevronDown"}
@@ -925,7 +906,12 @@ function ProjectSection({
             <Text
               style={[
                 styles.projectTitle,
-                { color: hovered || selected ? colors.foreground : colors.foregroundMuted },
+                {
+                  color:
+                    hovered || selected || isDraggingSelf
+                      ? colors.foreground
+                      : colors.foregroundMuted,
+                },
               ]}
               numberOfLines={1}
             >
@@ -937,7 +923,7 @@ function ProjectSection({
               </Text>
             ) : null}
           </View>
-          {hovered || isTouch ? (
+          {(hovered || isTouch) && !isAnyDragging ? (
             <View style={styles.projectHeaderActions}>
               <ActionIconButton
                 icon="Plus"
@@ -1033,10 +1019,6 @@ function ProjectSection({
           </View>
         )
       ) : null}
-
-      {dropPlacement === "after" ? (
-        <View style={[styles.dropIndicatorLine, { backgroundColor: colors.foreground }]} />
-      ) : null}
     </View>
   );
 }
@@ -1047,11 +1029,7 @@ function GroupHeaderButton({
   hasAttention,
   topIndicator,
   countText,
-  compact,
-  activeDrag,
-  onDragStart,
-  onDragEnd,
-  onDropOnGroup,
+  sortable,
   onPress,
   onOpenMenu,
   theme,
@@ -1061,92 +1039,68 @@ function GroupHeaderButton({
   hasAttention: boolean;
   topIndicator: WorkspaceIndicator;
   countText: string;
-  compact: boolean;
-  activeDrag: DragPayload | null;
-  onDragStart: (payload: DragPayload) => void;
-  onDragEnd: () => void;
-  onDropOnGroup: (drag: DragPayload, targetGroup: string, placement: DropPlacement) => void;
+  sortable: PointerSortableController;
   onPress: () => void;
   onOpenMenu: (x: number, y: number) => void;
   theme: PluginSidebarViewProps["theme"];
 }) {
   const colors = theme.colors;
   const [hovered, setHovered] = useState(false);
-  const [dropPlacement, setDropPlacement] = useState<DropPlacement | null>(null);
-  const headerRef = useRef<View | null>(null);
 
-  const isDraggingSelf = activeDrag?.kind === "group" && activeDrag.groupName === name;
-
-  useWebDragAndDrop({
-    ref: headerRef,
-    enabled: !compact,
-    dragPayload: { kind: "group", groupName: name },
-    activeDrag,
-    onDragStart,
-    onDragEnd,
-    canDrop: (drag) => {
-      if (drag.kind === "group") return drag.groupName !== name;
-      if (drag.kind === "project") return drag.fromGroup !== name;
-      return false;
-    },
-    resolvePlacement: (drag, ratioY) => {
-      if (drag.kind === "project") return "inside";
-      return ratioY < 0.5 ? "before" : "after";
-    },
-    onHoverTarget: setDropPlacement,
-    onDropPayload: (drag, placement) => onDropOnGroup(drag, name, placement),
-  });
+  const isAnyDragging = Boolean(sortable.activeDrag);
+  const isDraggingSelf =
+    sortable.activeDrag?.kind === "group" && sortable.activeDrag.id === name;
+  const isDropTarget = sortable.isGroupProjectDropTarget(name);
 
   return (
-    <View>
-      {dropPlacement === "before" ? (
-        <View style={[styles.dropIndicatorLine, { backgroundColor: colors.foreground }]} />
-      ) : null}
-      <ContextMenuArea
-        containerRef={headerRef}
-        onContextMenu={onOpenMenu}
-        onPointerEnter={() => setHovered(true)}
-        onPointerLeave={() => setHovered(false)}
+    <ContextMenuArea
+      onContextMenu={onOpenMenu}
+      onPointerDown={(e) => sortable.startGroupPointerDown(name, e)}
+      onPointerEnter={() => {
+        if (!isAnyDragging) setHovered(true);
+      }}
+      onPointerLeave={() => setHovered(false)}
+    >
+      <Pressable
+        onPress={() => {
+          if (sortable.wasDraggingRecently()) return;
+          onPress();
+        }}
+        onLongPress={Platform.OS === "web" ? undefined : () => onOpenMenu(16, 120)}
+        style={({ pressed }) => [
+          styles.groupHeader,
+          {
+            backgroundColor:
+              isDraggingSelf || isDropTarget || (hovered && !isAnyDragging)
+                ? colors.surface2
+                : colors.surface1,
+            borderColor: isDropTarget ? colors.foreground : colors.border,
+          },
+          isDraggingSelf && styles.draggingCard,
+          pressed && !isAnyDragging && { opacity: 0.8 },
+        ]}
       >
-        <Pressable
-          onPress={onPress}
-          onLongPress={() => onOpenMenu(16, 120)}
-          style={({ pressed }) => [
-            styles.groupHeader,
-            {
-              backgroundColor:
-                dropPlacement === "inside" || hovered ? colors.surface2 : colors.surface1,
-              borderColor: dropPlacement === "inside" ? colors.foreground : colors.border,
-            },
-            isDraggingSelf && styles.draggingRow,
-            pressed && { opacity: 0.8 },
-          ]}
-        >
-          <View style={styles.groupHeaderLeft}>
-            <Icon
-              name={isCollapsed ? "ChevronRight" : "ChevronDown"}
-              size={PASEO_ICON_SIZE.md}
-              color={hovered ? colors.foreground : colors.foregroundMuted}
-            />
-            <Text style={[styles.groupTitle, { color: colors.foreground }]} numberOfLines={1}>
-              {name}
-            </Text>
-          </View>
+        <View style={styles.groupHeaderLeft}>
+          <Icon
+            name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+            size={PASEO_ICON_SIZE.md}
+            color={hovered || isDraggingSelf ? colors.foreground : colors.foregroundMuted}
+          />
+          <Text style={[styles.groupTitle, { color: colors.foreground }]} numberOfLines={1}>
+            {name}
+          </Text>
+        </View>
 
-          <View style={styles.groupHeaderRight}>
-            {isCollapsed && hasAttention ? (
-              <WorkspaceStatusGlyph indicator={topIndicator} colors={colors} />
-            ) : null}
-            <Text style={[styles.groupCountText, { color: colors.foregroundMuted }]}>
-              {countText}
-            </Text>
-          </View>
-        </Pressable>
-      </ContextMenuArea>
-      {dropPlacement === "after" ? (
-        <View style={[styles.dropIndicatorLine, { backgroundColor: colors.foreground }]} />
-      ) : null}
-    </View>
+        <View style={styles.groupHeaderRight}>
+          {isCollapsed && hasAttention ? (
+            <WorkspaceStatusGlyph indicator={topIndicator} colors={colors} />
+          ) : null}
+          <Text style={[styles.groupCountText, { color: colors.foregroundMuted }]}>
+            {countText}
+          </Text>
+        </View>
+      </Pressable>
+    </ContextMenuArea>
   );
 }
 
@@ -1337,7 +1291,6 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   const [displayMenuAnchor, setDisplayMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const [iconsByProjectId, setIconsByProjectId] = useState<Record<string, string>>({});
   const [prByWorkspaceId, setPrByWorkspaceId] = useState<Record<string, WorkspacePrInfo>>({});
-  const [activeDrag, setActiveDrag] = useState<DragPayload | null>(null);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
@@ -1790,56 +1743,28 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
     [projectMeta, config.projectOrder],
   );
 
-  /** Handles dragging a company onto another company, or a project onto a company header. */
-  const handleDropOnGroup = useCallback(
-    (drag: DragPayload, targetGroup: string, placement: DropPlacement) => {
-      if (drag.kind === "group") {
-        if (drag.groupName === targetGroup) return;
-        const baseOrder = [...allKnownGroups];
-        const nextOrder = reorderKeys(
-          baseOrder,
-          drag.groupName,
-          targetGroup,
-          placement === "after" ? "after" : "before",
-        );
-        void saveHostConfig({ groupOrder: nextOrder });
-        return;
-      }
-
-      if (drag.kind === "project") {
-        if (drag.fromGroup === targetGroup) return;
-        const nextGroups = { ...config.projectGroups, [drag.projectId]: targetGroup };
-        const fromList = getOrderedProjectIdsForGroup(drag.fromGroup).filter(
-          (id) => id !== drag.projectId,
-        );
-        const targetList = [
-          ...getOrderedProjectIdsForGroup(targetGroup).filter((id) => id !== drag.projectId),
-          drag.projectId,
-        ];
-        const nextProjectOrder = {
-          ...config.projectOrder,
-          [drag.fromGroup]: fromList,
-          [targetGroup]: targetList,
-        };
-        void saveHostConfig({ projectGroups: nextGroups, projectOrder: nextProjectOrder });
-        toast.show(`Moved project to ${targetGroup}`, { variant: "success" });
-      }
+  /** Commits a company vertical drag reorder to `config.groupOrder`. */
+  const handleCommitGroupOrder = useCallback(
+    (movedGroupName: string, targetVisibleIndex: number) => {
+      const visibleNames = groups.map((g) => g.name);
+      const reorderedVisible = moveKeyToIndex(visibleNames, movedGroupName, targetVisibleIndex);
+      const hiddenGroups = allKnownGroups.filter((g) => !visibleNames.includes(g));
+      void saveHostConfig({ groupOrder: [...reorderedVisible, ...hiddenGroups] });
     },
-    [allKnownGroups, config.projectGroups, config.projectOrder, getOrderedProjectIdsForGroup, saveHostConfig, toast],
+    [groups, allKnownGroups, saveHostConfig],
   );
 
-  /** Handles dragging a project above/below another project (within or across companies). */
-  const handleDropProjectOnProject = useCallback(
-    (
-      draggedProjectId: string,
-      fromGroup: string,
-      targetProjectId: string,
-      targetGroup: string,
-      placement: "before" | "after",
-    ) => {
-      if (draggedProjectId === targetProjectId) return;
-      const targetOrder = getOrderedProjectIdsForGroup(targetGroup);
-      const nextTargetOrder = reorderKeys(targetOrder, draggedProjectId, targetProjectId, placement);
+  /** Commits a project vertical drag reorder (within same company or into another company). */
+  const handleCommitProjectMove = useCallback(
+    (projectId: string, fromGroup: string, targetGroup: string, targetVisibleIndex: number) => {
+      const targetVisibleIds = (
+        groups.find((g) => g.name === targetGroup)?.projects.map((p) => p.id) ?? []
+      ).filter((id) => id !== projectId);
+      const reorderedVisible = moveKeyToIndex(targetVisibleIds, projectId, targetVisibleIndex);
+      const allTargetIds = getOrderedProjectIdsForGroup(targetGroup).filter(
+        (id) => !reorderedVisible.includes(id),
+      );
+      const nextTargetOrder = [...reorderedVisible, ...allTargetIds];
 
       if (fromGroup === targetGroup) {
         void saveHostConfig({
@@ -1849,10 +1774,10 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
       }
 
       const nextFromOrder = getOrderedProjectIdsForGroup(fromGroup).filter(
-        (id) => id !== draggedProjectId,
+        (id) => id !== projectId,
       );
       void saveHostConfig({
-        projectGroups: { ...config.projectGroups, [draggedProjectId]: targetGroup },
+        projectGroups: { ...config.projectGroups, [projectId]: targetGroup },
         projectOrder: {
           ...config.projectOrder,
           [fromGroup]: nextFromOrder,
@@ -1861,8 +1786,29 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
       });
       toast.show(`Moved project to ${targetGroup}`, { variant: "success" });
     },
-    [config.projectGroups, config.projectOrder, getOrderedProjectIdsForGroup, saveHostConfig, toast],
+    [groups, config.projectGroups, config.projectOrder, getOrderedProjectIdsForGroup, saveHostConfig, toast],
   );
+
+  const orderedGroupNames = useMemo(() => groups.map((g) => g.name), [groups]);
+  const orderedProjectIdsByGroup = useMemo(() => {
+    const map: Record<string, readonly string[]> = {};
+    for (const g of groups) {
+      map[g.name] = g.projects.map((p) => p.id);
+    }
+    return map;
+  }, [groups]);
+
+  const sortable = usePointerSortable({
+    enabled: !layout.compact,
+    orderedGroupNames,
+    orderedProjectIdsByGroup,
+    onBeforeDragStart: () => {
+      setContextMenu(null);
+      setDisplayMenuAnchor(null);
+    },
+    onCommitGroupOrder: handleCommitGroupOrder,
+    onCommitProjectMove: handleCommitProjectMove,
+  });
 
   const handleMoveGroupStep = useCallback(
     (groupName: string, delta: -1 | 1) => {
@@ -2113,8 +2059,14 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
               setContextMenu({ title: group.name, x, y, items });
             };
 
+            const groupDragStyle = sortable.getGroupDragStyle(group.name, groupIdx);
+
             return (
-              <View key={group.name} style={styles.groupBlock}>
+              <View
+                key={group.name}
+                ref={(node) => sortable.registerGroupBlock(group.name, node)}
+                style={[styles.groupBlock, groupDragStyle]}
+              >
                 <GroupHeaderButton
                   name={group.name}
                   isCollapsed={isCollapsed}
@@ -2125,11 +2077,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                       ? `${group.projects.length} · ${group.totalWorkspaces}`
                       : String(group.projects.length)
                   }
-                  compact={layout.compact}
-                  activeDrag={activeDrag}
-                  onDragStart={setActiveDrag}
-                  onDragEnd={() => setActiveDrag(null)}
-                  onDropOnGroup={handleDropOnGroup}
+                  sortable={sortable}
                   onPress={() => toggleGroup(group.name)}
                   onOpenMenu={openGroupMenu}
                   theme={theme}
@@ -2142,6 +2090,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                         key={proj.projectRef.key}
                         projectRef={proj.projectRef}
                         projectId={proj.id}
+                        projectIndex={projIdx}
                         shortName={proj.shortName}
                         rootPath={proj.rootPath}
                         groupName={group.name}
@@ -2162,10 +2111,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                         compact={layout.compact}
                         canMoveUp={projIdx > 0}
                         canMoveDown={projIdx < group.projects.length - 1}
-                        activeDrag={activeDrag}
-                        onDragStart={setActiveDrag}
-                        onDragEnd={() => setActiveDrag(null)}
-                        onDropProjectOnProject={handleDropProjectOnProject}
+                        sortable={sortable}
                         onMoveProjectStep={handleMoveProjectStep}
                         onToggleCollapse={() => toggleProject(proj.id)}
                         onOpenMenu={setContextMenu}
@@ -2762,14 +2708,13 @@ const styles = StyleSheet.create({
     lineHeight: PASEO_TITLE_LINE_HEIGHT,
     fontWeight: "400",
   },
-  draggingRow: {
-    opacity: 0.45,
-  },
-  dropIndicatorLine: {
-    height: 2,
-    borderRadius: 1,
-    marginHorizontal: 6,
-    marginVertical: 1,
+  draggingCard: {
+    borderWidth: 1,
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 8,
   },
   emptyWrap: {
     alignItems: "center",

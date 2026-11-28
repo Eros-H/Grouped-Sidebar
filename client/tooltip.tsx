@@ -213,8 +213,16 @@ export function ActionIconButton({
     ctx?.hide();
   };
 
+  const webNoDragProp =
+    Platform.OS === "web" ? ({ dataSet: { noDrag: "true" } } as Record<string, unknown>) : {};
+
   return (
-    <View ref={anchorRef} onPointerEnter={handleEnter} onPointerLeave={handleLeave}>
+    <View
+      ref={anchorRef}
+      onPointerEnter={handleEnter}
+      onPointerLeave={handleLeave}
+      {...webNoDragProp}
+    >
       <Pressable
         accessibilityLabel={tooltip}
         hitSlop={4}
