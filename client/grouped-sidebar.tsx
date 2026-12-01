@@ -62,6 +62,7 @@ import {
   PASEO_UI_FONT_FAMILY,
 } from "./paseo-tokens";
 import { ProjectIconWithStatusBadge, WorkspaceStatusGlyph } from "./status-ring";
+import { WorkspaceSelectionProvider, useWorkspaceSelection } from "./workspace-selection";
 import { WorkspaceHoverCard, type WorkspacePrInfo } from "./workspace-hover-card";
 import { ActionIconButton, TooltipProvider } from "./tooltip";
 
@@ -415,6 +416,9 @@ function WorkspaceRow({
   onOpenMenu: (menu: ContextMenuState) => void;
   onRequestRename: (target: RenameTarget) => void;
 }) {
+  const selection = useWorkspaceSelection();
+  const selecting = selection.keys !== null;
+  const checked = selection.keys?.has(workspaceRef.key) ?? false;
   const ws = useWorkspace(workspaceRef);
   const paseo = usePaseo();
   const toast = useToast();
@@ -504,6 +508,12 @@ function WorkspaceRow({
         },
       },
       {
+        id: "select",
+        label: "Select",
+        icon: "SquareCheck",
+        onPress: () => selection.toggle(workspaceRef.key),
+      },
+      {
         id: "archive",
         label: "Archive",
         icon: "Archive",
@@ -529,16 +539,19 @@ function WorkspaceRow({
       : { backgroundColor: rowBg };
 
   return (
-    <WorkspaceHoverCard workspace={ws} colors={colors} pr={pr} disabled={hoverDisabled || isArchiving}>
+    <WorkspaceHoverCard workspace={ws} colors={colors} pr={pr} disabled={hoverDisabled || isArchiving || selecting}>
       <ContextMenuArea
-        onContextMenu={isArchiving ? undefined : openContextAt}
+        onContextMenu={isArchiving || selecting ? undefined : openContextAt}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
       >
         <Pressable
-          disabled={isArchiving}
-          onPress={() => navigation.openWorkspace(workspaceRef)}
-          onLongPress={Platform.OS === "web" ? undefined : () => openContextAt(16, 120)}
+          disabled={isArchiving || selection.busy}
+          accessibilityRole={selecting ? "checkbox" : undefined}
+          aria-checked={selecting ? checked : undefined}
+          accessibilityLabel={selecting ? label : undefined}
+          onPress={() => selecting ? selection.toggle(workspaceRef.key) : navigation.openWorkspace(workspaceRef)}
+          onLongPress={Platform.OS === "web" || selecting ? undefined : () => openContextAt(16, 120)}
           style={({ pressed }) => [
             styles.workspaceRow,
             indented && styles.workspaceRowIndented,
@@ -548,9 +561,9 @@ function WorkspaceRow({
             pressed && { opacity: 0.8 },
           ]}
         >
-          <View style={styles.workspaceMain}>
+          <View style={styles.workspaceMain} pointerEvents={selecting ? "none" : "auto"}>
             <View style={styles.statusDotSlot}>
-              <WorkspaceStatusGlyph indicator={ws.indicator} colors={colors} />
+              {selecting ? <Icon name={checked ? "SquareCheck" : "Square"} size={14} color={checked ? colors.foreground : colors.foregroundMuted} /> : <WorkspaceStatusGlyph indicator={ws.indicator} colors={colors} />}
             </View>
             <View style={styles.workspaceTextCol}>
               <View style={styles.workspaceTitleRow}>
@@ -609,7 +622,7 @@ function WorkspaceRow({
           </View>
 
           {/* Paseo-style trailing action scrim + Archive / More overlay on hover */}
-          {hovered && !isArchiving ? (
+          {hovered && !isArchiving && !selecting ? (
             <View style={styles.trailingOverlayWrap} pointerEvents="box-none">
               <View style={[styles.trailingScrim, scrimWebStyle]} pointerEvents="none" />
               <View style={styles.trailingOverlayButtons}>
@@ -627,7 +640,7 @@ function WorkspaceRow({
                 <ActionIconButton
                   icon="MoreVertical"
                   size={PASEO_ICON_SIZE.sm}
-                  tooltip="More options"
+                  tooltip="Workspace actions"
                   padding={3}
                   colors={colors}
                   onPress={(e) => {
@@ -1775,6 +1788,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
 
   return (
     <TooltipProvider theme={theme}>
+      <WorkspaceSelectionProvider workspaces={workspaceRefs} colors={colors}>
       <View style={styles.root}>
         {projectRefs.map((ref) => (
           <ProjectCollector
@@ -2067,7 +2081,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                   onPress={() => void handleConfirmRename(false)}
                   style={[styles.modalBtn, { backgroundColor: colors.foreground }]}
                 >
-                  <Text style={[styles.modalBtnText, { color: colors.surface0 }]}>Save</Text>
+                  <Text style={[styles.modalBtnText, { color: colors.surface0 }]}>Rename</Text>
                 </Pressable>
               </View>
             </View>
@@ -2154,6 +2168,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
           </Modal.Content>
         </Modal>
       </View>
+      </WorkspaceSelectionProvider>
     </TooltipProvider>
   );
 }
