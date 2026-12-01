@@ -62,6 +62,7 @@ import {
   PASEO_UI_FONT_FAMILY,
 } from "./paseo-tokens";
 import { ProjectIconWithStatusBadge, WorkspaceStatusGlyph } from "./status-ring";
+import { WorkspaceHoverCard, type WorkspacePrInfo } from "./workspace-hover-card";
 import { ActionIconButton, TooltipProvider } from "./tooltip";
 
 const INDICATOR_PRIORITY: Record<WorkspaceIndicator, number> = {
@@ -72,16 +73,10 @@ const INDICATOR_PRIORITY: Record<WorkspaceIndicator, number> = {
   done: 0,
 };
 
-interface WorkspacePrInfo {
-  number: number;
-  url: string;
-  state: "open" | "merged" | "closed" | "draft";
-  checksStatus: "success" | "failure" | "pending" | "none";
-}
-
 function extractPrInfo(raw: unknown): WorkspacePrInfo | null {
   if (!raw || typeof raw !== "object") return null;
   const ws = raw as {
+    forge?: string;
     githubRuntime?: {
       pullRequest?: {
         number?: number;
@@ -90,6 +85,7 @@ function extractPrInfo(raw: unknown): WorkspacePrInfo | null {
         isMerged?: boolean;
         isDraft?: boolean;
         checksStatus?: string;
+        checks?: { status: string; traits?: string[] }[];
       } | null;
     } | null;
   };
@@ -108,7 +104,17 @@ function extractPrInfo(raw: unknown): WorkspacePrInfo | null {
       ? rawChecks
       : "none";
 
-  return { number: pr.number, url: pr.url, state, checksStatus };
+  const counts = new Map<string, number>();
+  for (const check of pr.checks ?? []) {
+    const category = ["action_required", "warning", "manual"].find(trait => check.traits?.includes(trait)) ?? check.status;
+    if (category !== "skipped" && category !== "cancelled") {
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+    }
+  }
+  const checkCounts = Object.fromEntries(counts);
+  const suffix = ws.forge === "gitlab" ? "/pipelines" : !ws.forge || ws.forge === "github" ? "/checks" : "";
+  const checksUrl = pr.url.replace(/\/$/, "") + suffix;
+  return { number: pr.number, url: pr.url, state, checksStatus, checkCounts, checksUrl, hasChecks: Boolean(pr.checks?.length) };
 }
 
 function ProjectAvatar({
@@ -377,6 +383,7 @@ interface MoveGroupTarget {
 function WorkspaceRow({
   workspaceRef,
   active,
+  hoverDisabled,
   indented,
   pr,
   titleSource,
@@ -393,6 +400,7 @@ function WorkspaceRow({
 }: {
   workspaceRef: WorkspaceRef;
   active: boolean;
+  hoverDisabled: boolean;
   indented: boolean;
   pr: WorkspacePrInfo | null;
   titleSource: TitleSource;
@@ -475,7 +483,7 @@ function WorkspaceRow({
     items.push(
       {
         id: "rename",
-        label: "Rename",
+        label: "Rename workspace",
         icon: "Pencil",
         onPress: () =>
           onRequestRename({
@@ -486,7 +494,7 @@ function WorkspaceRow({
       },
       {
         id: "pin",
-        label: ws.pinnedAt ? "Unpin" : "Pin",
+        label: ws.pinnedAt ? "Unpin" : "Pin to top",
         icon: ws.pinnedAt ? "PinOff" : "Pin",
         onPress: () => {
           void paseo.workspaces
@@ -521,122 +529,124 @@ function WorkspaceRow({
       : { backgroundColor: rowBg };
 
   return (
-    <ContextMenuArea
-      onContextMenu={isArchiving ? undefined : openContextAt}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
-    >
-      <Pressable
-        disabled={isArchiving}
-        onPress={() => navigation.openWorkspace(workspaceRef)}
-        onLongPress={Platform.OS === "web" ? undefined : () => openContextAt(16, 120)}
-        style={({ pressed }) => [
-          styles.workspaceRow,
-          indented && styles.workspaceRowIndented,
-          active && { backgroundColor: colors.surface2 },
-          !active && hovered && !isArchiving && { backgroundColor: colors.surface1 },
-          isArchiving && { opacity: 0.55 },
-          pressed && { opacity: 0.8 },
-        ]}
+    <WorkspaceHoverCard workspace={ws} colors={colors} pr={pr} disabled={hoverDisabled || isArchiving}>
+      <ContextMenuArea
+        onContextMenu={isArchiving ? undefined : openContextAt}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
       >
-        <View style={styles.workspaceMain}>
-          <View style={styles.statusDotSlot}>
-            <WorkspaceStatusGlyph indicator={ws.indicator} colors={colors} />
+        <Pressable
+          disabled={isArchiving}
+          onPress={() => navigation.openWorkspace(workspaceRef)}
+          onLongPress={Platform.OS === "web" ? undefined : () => openContextAt(16, 120)}
+          style={({ pressed }) => [
+            styles.workspaceRow,
+            indented && styles.workspaceRowIndented,
+            active && { backgroundColor: colors.surface2 },
+            !active && hovered && !isArchiving && { backgroundColor: colors.surface1 },
+            isArchiving && { opacity: 0.55 },
+            pressed && { opacity: 0.8 },
+          ]}
+        >
+          <View style={styles.workspaceMain}>
+            <View style={styles.statusDotSlot}>
+              <WorkspaceStatusGlyph indicator={ws.indicator} colors={colors} />
+            </View>
+            <View style={styles.workspaceTextCol}>
+              <View style={styles.workspaceTitleRow}>
+                <Text
+                  style={[
+                    styles.workspaceTitle,
+                    { color: colors.foreground },
+                    (hovered || active) && styles.workspaceTitleBright,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {label}
+                </Text>
+                <View style={styles.workspaceTrailingStatic}>
+                  {isArchiving ? (
+                    <Text style={[styles.archivingText, { color: colors.foregroundMuted }]}>
+                      Archiving…
+                    </Text>
+                  ) : (
+                    <>
+                      {ws.pinnedAt ? (
+                        <Icon name="Pin" size={11} color={colors.foregroundMuted} />
+                      ) : null}
+                      {trailing === "timestamp" ? (
+                        <CompactTimestamp iso={timestampIso} color={colors.foregroundMuted} />
+                      ) : trailing === "diff" && hasDiff ? (
+                        <View style={styles.diffRow}>
+                          {ws.diffStat!.additions > 0 ? (
+                            <Text style={[styles.diffText, { color: colors.statusSuccess }]}>
+                              +{ws.diffStat!.additions}
+                            </Text>
+                          ) : null}
+                          {ws.diffStat!.deletions > 0 ? (
+                            <Text style={[styles.diffText, { color: colors.statusDanger }]}>
+                              -{ws.diffStat!.deletions}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </>
+                  )}
+                </View>
+              </View>
+
+              <WorkspaceMetaRow
+                branch={metaBranch}
+                pr={pr}
+                labels={ws.labels}
+                showBranch={showBranch}
+                showPullRequest={showPullRequest}
+                showLabels={showLabels}
+                checksDisplay={checksDisplay}
+                colors={colors}
+              />
+            </View>
           </View>
-          <View style={styles.workspaceTextCol}>
-            <View style={styles.workspaceTitleRow}>
-              <Text
-                style={[
-                  styles.workspaceTitle,
-                  { color: colors.foreground },
-                  (hovered || active) && styles.workspaceTitleBright,
-                ]}
-                numberOfLines={1}
-              >
-                {label}
-              </Text>
-              <View style={styles.workspaceTrailingStatic}>
-                {isArchiving ? (
-                  <Text style={[styles.archivingText, { color: colors.foregroundMuted }]}>
-                    Archiving…
-                  </Text>
-                ) : (
-                  <>
-                    {ws.pinnedAt ? (
-                      <Icon name="Pin" size={11} color={colors.foregroundMuted} />
-                    ) : null}
-                    {trailing === "timestamp" ? (
-                      <CompactTimestamp iso={timestampIso} color={colors.foregroundMuted} />
-                    ) : trailing === "diff" && hasDiff ? (
-                      <View style={styles.diffRow}>
-                        {ws.diffStat!.additions > 0 ? (
-                          <Text style={[styles.diffText, { color: colors.statusSuccess }]}>
-                            +{ws.diffStat!.additions}
-                          </Text>
-                        ) : null}
-                        {ws.diffStat!.deletions > 0 ? (
-                          <Text style={[styles.diffText, { color: colors.statusDanger }]}>
-                            -{ws.diffStat!.deletions}
-                          </Text>
-                        ) : null}
-                      </View>
-                    ) : null}
-                  </>
-                )}
+
+          {/* Paseo-style trailing action scrim + Archive / More overlay on hover */}
+          {hovered && !isArchiving ? (
+            <View style={styles.trailingOverlayWrap} pointerEvents="box-none">
+              <View style={[styles.trailingScrim, scrimWebStyle]} pointerEvents="none" />
+              <View style={styles.trailingOverlayButtons}>
+                <ActionIconButton
+                  icon="Archive"
+                  size={PASEO_ICON_SIZE.sm}
+                  tooltip="Archive workspace"
+                  padding={3}
+                  colors={colors}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    archiveDirectly();
+                  }}
+                />
+                <ActionIconButton
+                  icon="MoreVertical"
+                  size={PASEO_ICON_SIZE.sm}
+                  tooltip="More options"
+                  padding={3}
+                  colors={colors}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    const ev = e.nativeEvent as {
+                      clientX?: number;
+                      clientY?: number;
+                      pageX?: number;
+                      pageY?: number;
+                    };
+                    openContextAt(ev.clientX ?? ev.pageX ?? 180, ev.clientY ?? ev.pageY ?? 180);
+                  }}
+                />
               </View>
             </View>
-
-            <WorkspaceMetaRow
-              branch={metaBranch}
-              pr={pr}
-              labels={ws.labels}
-              showBranch={showBranch}
-              showPullRequest={showPullRequest}
-              showLabels={showLabels}
-              checksDisplay={checksDisplay}
-              colors={colors}
-            />
-          </View>
-        </View>
-
-        {/* Paseo-style trailing action scrim + Archive / More overlay on hover */}
-        {hovered && !isArchiving ? (
-          <View style={styles.trailingOverlayWrap} pointerEvents="box-none">
-            <View style={[styles.trailingScrim, scrimWebStyle]} pointerEvents="none" />
-            <View style={styles.trailingOverlayButtons}>
-              <ActionIconButton
-                icon="Archive"
-                size={PASEO_ICON_SIZE.sm}
-                tooltip="Archive workspace"
-                padding={3}
-                colors={colors}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  archiveDirectly();
-                }}
-              />
-              <ActionIconButton
-                icon="MoreVertical"
-                size={PASEO_ICON_SIZE.sm}
-                tooltip="More options"
-                padding={3}
-                colors={colors}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  const ev = e.nativeEvent as {
-                    clientX?: number;
-                    clientY?: number;
-                    pageX?: number;
-                    pageY?: number;
-                  };
-                  openContextAt(ev.clientX ?? ev.pageX ?? 180, ev.clientY ?? ev.pageY ?? 180);
-                }}
-              />
-            </View>
-          </View>
-        ) : null}
-      </Pressable>
-    </ContextMenuArea>
+          ) : null}
+        </Pressable>
+      </ContextMenuArea>
+    </WorkspaceHoverCard>
   );
 }
 
@@ -894,6 +904,7 @@ function ProjectSection({
           <View style={styles.workspaceList}>
             {workspaceRefs.map((wsRef) => (
               <WorkspaceRow
+                hoverDisabled={compact || isAnyDragging}
                 key={wsRef.key}
                 workspaceRef={wsRef}
                 active={activeWorkspaceKey === wsRef.key}
@@ -1279,6 +1290,8 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
                     cur.number === pr.number &&
                     cur.state === pr.state &&
                     cur.checksStatus === pr.checksStatus &&
+                    cur.hasChecks === pr.hasChecks && cur.checksUrl === pr.checksUrl &&
+                    JSON.stringify(cur.checkCounts) === JSON.stringify(pr.checkCounts) &&
                     cur.url === pr.url
                   ) {
                     return prev;
@@ -1833,6 +1846,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
               {!deviceState.collapsedPinned
                 ? pinnedWorkspaceRefs.map((ref) => (
                     <WorkspaceRow
+                      hoverDisabled={layout.compact || Boolean(sortable.activeDrag)}
                       key={`pin:${ref.key}`}
                       workspaceRef={ref}
                       active={activeWorkspaceKey === ref.key}
