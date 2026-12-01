@@ -7,7 +7,8 @@ Replaces Paseo's flat project list with **collapsible company/group accordions**
 - **Collapsible company accordions** (e.g. `Acme`, `Open Source`, `Personal`, or any custom group) with rolled-up attention dots when collapsed.
 - **Automatic grouping** by display-name prefix (`Company · Project`) **and** parent repository folder (`.../repos/<company>/<repo>`), so projects stay grouped even after removing prefixes from their names. Projects that match neither land in the default group (`Personal`).
 - **Drag-and-drop ordering** of accordions and of projects inside each accordion; drop a project on another accordion to move it there.
-- **Native workspace metadata & actions:** Live GitHub PR number, state icon, clickable external PR link, CI check indicator (`passed` / `failed` / `running`), hover Archive & `···` buttons, and right-click context menu.
+- Hover over a desktop workspace to see its name, host, branch, directory, diff stats, and available pull request and checks. Click the branch or directory to copy it.
+- Choose **Select** from a workspace menu to select rows across projects. **Archive** acts on the selected workspaces. Use **Exit selection** or Escape to cancel.
 - **Native Display Preferences (`Settings2`) popover:** Multi-page floating menu for `Sort`, `Title` (`Title` / `Branch`), `Show` (Pull request, Diff stats, Checks, Empty projects, Prefix stripping), `Projects`, and `Status`.
 
 ## Setup
