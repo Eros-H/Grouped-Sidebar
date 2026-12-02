@@ -225,7 +225,6 @@ function WorkspaceMetaRow({
   checksDisplay: ChecksDisplay;
   colors: PluginSidebarViewProps["theme"]["colors"];
 }) {
-  const [prHovered, setPrHovered] = useState(false);
   const dotPalette = getPaseoStatusDotPalette(colors);
 
   const visibleBranch = showBranch && branch ? branch : null;
@@ -292,30 +291,31 @@ function WorkspaceMetaRow({
     nodes.push({
       key: "pr",
       node: (
-        <View onPointerEnter={() => setPrHovered(true)} onPointerLeave={() => setPrHovered(false)}>
-          <Pressable
-            accessibilityLabel={`Open pull request #${visiblePr.number}`}
-            onPress={(e) => {
-              e.stopPropagation?.();
-              void openExternalUrl(visiblePr.url);
-            }}
-            style={styles.prBadge}
-          >
-            <Icon
-              name={prHovered ? "ExternalLink" : prIconName}
-              size={PASEO_ICON_SIZE.xs}
-              color={prHovered ? colors.foreground : prColor}
-            />
-            <Text
-              style={[
-                styles.metaText,
-                { color: prHovered ? colors.foreground : colors.foregroundMuted },
-              ]}
-            >
-              {visiblePr.number}
-            </Text>
-          </Pressable>
-        </View>
+        <Pressable
+          accessibilityLabel={`Open pull request #${visiblePr.number}`}
+          onPress={(e) => {
+            e.stopPropagation?.();
+            void openExternalUrl(visiblePr.url);
+          }}
+          style={styles.prBadge}
+        >
+          {(state) => {
+            // React Native Web includes hover in the pressable interaction state.
+            const hovered = "hovered" in state && state.hovered === true;
+            return (
+              <>
+                <Icon
+                  name={hovered ? "ExternalLink" : prIconName}
+                  size={PASEO_ICON_SIZE.xs}
+                  color={hovered ? colors.foreground : prColor}
+                />
+                <Text style={[styles.metaText, { color: hovered ? colors.foreground : colors.foregroundMuted }]}>
+                  {visiblePr.number}
+                </Text>
+              </>
+            );
+          }}
+        </Pressable>
       ),
     });
   }
