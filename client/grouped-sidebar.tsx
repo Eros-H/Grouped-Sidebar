@@ -1482,14 +1482,20 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
 
   const hasActiveFilters = filteredProjects.size > 0 || hiddenProjects.size > 0;
 
+  // `projectMeta` keeps every project seen since mount; `projectRefs` decides which still exist.
+  const currentProjects = useMemo(
+    () => projectRefs.flatMap((ref) => projectMeta[ref.key] ?? []),
+    [projectRefs, projectMeta],
+  );
+
   const allKnownGroups = useMemo(() => {
     const set = new Set<string>(config.groupOrder);
-    for (const m of Object.values(projectMeta)) set.add(m.group);
+    for (const m of currentProjects) set.add(m.group);
     return [...set].sort((a, b) => compareGroups(a, b, config.groupOrder));
-  }, [config.groupOrder, projectMeta]);
+  }, [config.groupOrder, currentProjects]);
 
   const filterableProjects: FilterableProject[] = useMemo(() => {
-    return Object.values(projectMeta)
+    return currentProjects
       .map((m) => ({
         id: m.id,
         name: m.shortName,
@@ -1497,7 +1503,7 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
         iconUri: iconsByProjectId[m.id],
       }))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }, [projectMeta, iconsByProjectId]);
+  }, [currentProjects, iconsByProjectId]);
 
   const sortWorkspaceRefs = useCallback(
     (refs: WorkspaceRef[]): WorkspaceRef[] => {
@@ -1647,12 +1653,12 @@ export function GroupedSidebarView(props: PluginSidebarViewProps) {
   /** Computes the complete ordered list of all project IDs belonging to a company. */
   const getOrderedProjectIdsForGroup = useCallback(
     (groupName: string): string[] => {
-      const entries = Object.values(projectMeta)
+      const entries = currentProjects
         .filter((m) => m.group === groupName)
         .sort((a, b) => compareProjectsByOrder(a, b, config.projectOrder[groupName]));
       return entries.map((e) => e.id);
     },
-    [projectMeta, config.projectOrder],
+    [currentProjects, config.projectOrder],
   );
 
   /** Commits a company vertical drag reorder to `config.groupOrder`. */
